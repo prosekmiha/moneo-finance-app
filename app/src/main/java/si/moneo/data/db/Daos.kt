@@ -12,7 +12,6 @@ import si.moneo.data.db.entity.DebtEntity
 import si.moneo.data.db.entity.FavoriteEntity
 import si.moneo.data.db.entity.GoalContributionEntity
 import si.moneo.data.db.entity.RecurringRuleEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.db.entity.SavingsGoalEntity
 import si.moneo.data.db.entity.TransactionEntity
 import si.moneo.data.db.entity.TransactionType
@@ -126,6 +125,9 @@ interface RecurringRuleDao {
     @Query("SELECT * FROM recurring_rules WHERE deleted = 0 ORDER BY nextDueDate")
     fun observeActive(): Flow<List<RecurringRuleEntity>>
 
+    @Query("SELECT * FROM recurring_rules WHERE deleted = 0 AND enabled = 1")
+    suspend fun allActive(): List<RecurringRuleEntity>
+
     @Query("SELECT * FROM recurring_rules WHERE deleted = 0 AND enabled = 1 AND nextDueDate <= :nowMillis")
     suspend fun due(nowMillis: Long): List<RecurringRuleEntity>
 
@@ -163,24 +165,6 @@ interface GoalDao {
 }
 
 @Dao
-interface SubscriptionDao {
-    @Upsert suspend fun upsert(subscription: SubscriptionEntity)
-    @Upsert suspend fun upsertAll(subscriptions: List<SubscriptionEntity>)
-
-    @Query("SELECT * FROM subscriptions WHERE deleted = 0 ORDER BY active DESC, nextPaymentDate")
-    fun observeActive(): Flow<List<SubscriptionEntity>>
-
-    @Query("SELECT * FROM subscriptions WHERE deleted = 0 AND active = 1")
-    suspend fun allActive(): List<SubscriptionEntity>
-
-    @Query("SELECT * FROM subscriptions WHERE deleted = 0 AND active = 1 AND nextPaymentDate <= :nowMillis")
-    suspend fun due(nowMillis: Long): List<SubscriptionEntity>
-
-    @Query("SELECT * FROM subscriptions")
-    suspend fun all(): List<SubscriptionEntity>
-}
-
-@Dao
 interface FavoriteDao {
     @Upsert suspend fun upsert(favorite: FavoriteEntity)
     @Upsert suspend fun upsertAll(favorites: List<FavoriteEntity>)
@@ -202,12 +186,6 @@ interface FavoriteDao {
 interface DebtDao {
     @Upsert suspend fun upsert(debt: DebtEntity)
     @Upsert suspend fun upsertAll(debts: List<DebtEntity>)
-
-    @Query("SELECT * FROM debts WHERE deleted = 0 ORDER BY date DESC")
-    fun observeActive(): Flow<List<DebtEntity>>
-
-    @Query("SELECT * FROM debts WHERE deleted = 0 AND repaidCents < amountCents AND dueDate IS NOT NULL")
-    suspend fun openWithDueDate(): List<DebtEntity>
 
     @Query("SELECT * FROM debts")
     suspend fun all(): List<DebtEntity>

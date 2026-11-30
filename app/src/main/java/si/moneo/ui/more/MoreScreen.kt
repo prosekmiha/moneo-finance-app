@@ -57,23 +57,21 @@ import androidx.work.ExistingWorkPolicy
 import si.moneo.feature.reminder.DailyReminderWorker
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Celebration
-import androidx.compose.material.icons.rounded.Handshake
-import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.ColorLens
-import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.Summarize
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.animation.AnimatedVisibility
@@ -116,7 +114,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
+import android.content.Context
+import android.text.format.DateUtils
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -128,10 +127,10 @@ import si.moneo.data.db.entity.CategoryEntity
 import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.TransactionType
-import si.moneo.feature.ocr.ReceiptScanActivity
+import si.moneo.feature.notifications.BankNotificationListenerService
+import si.moneo.feature.review.AppStore
 import si.moneo.feature.voice.VoiceInputActivity
 import si.moneo.ui.MainViewModel
-import si.moneo.ui.SubscriptionSuggestion
 import si.moneo.ui.components.NotificationAccessDialog
 import si.moneo.ui.components.CategoryIcon
 import si.moneo.ui.components.DateField
@@ -191,8 +190,14 @@ fun MoreScreen(
     var editHomeLayout by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    val listenerConnected by BankNotificationListenerService.connected.collectAsStateWithLifecycle()
+    var bankLastSeen by remember { mutableLongStateOf(0L) }
+    var bankLastMatched by remember { mutableLongStateOf(0L) }
     LifecycleResumeEffect(Unit) {
-        listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+        listenerEnabled = BankNotificationListenerService.isEnabled(context)
+        bankLastSeen = prefs.bankLastSeenAt
+        bankLastMatched = prefs.bankLastMatchedAt
+        BankNotificationListenerService.rebindIfNeeded(context)
         onPauseOrDispose {}
     }
     val colors = Finance.colors
@@ -222,9 +227,6 @@ fun MoreScreen(
                 str(R.string.backup_saved)
             }
         }
-    }
-    val sqliteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        uri?.let { runTask { str(R.string.sqlite_exported, backup.writeSqlite(it)) } }
     }
     val restoreLauncher =rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let {
@@ -345,11 +347,19 @@ fun MoreScreen(
                 },
             )
             Divider()
+            // Vklopljen dostop še ne pomeni, da je sistem poslušalca povezal (npr. po posodobitvi)
+            val listenerOk = listenerEnabled && listenerConnected
             SettingsRow(
                 Icons.Rounded.NotificationsActive,
-                if (listenerEnabled) colors.income else colors.warning,
+                if (listenerOk) colors.income else colors.warning,
                 stringResource(if (listenerEnabled) R.string.bank_reading_on else R.string.bank_reading_off),
-                stringResource(R.string.bank_reading_sub),
+                when {
+                    !listenerEnabled -> stringResource(R.string.bank_reading_sub)
+                    !listenerConnected -> stringResource(R.string.bank_status_disconnected)
+                    bankLastSeen == 0L -> stringResource(R.string.bank_status_waiting)
+                    bankLastMatched >= bankLastSeen -> stringResource(R.string.bank_status_matched, formatDateTime(context, bankLastMatched))
+                    else -> stringResource(R.string.bank_status_unmatched, formatDateTime(context, bankLastSeen))
+                },
                 // Izklop gre naravnost v nastavitve, vklop šele po razkritju
                 onClick = {
                     if (listenerEnabled) context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -379,10 +389,6 @@ fun MoreScreen(
             Divider()
             SettingsRow(Icons.Rounded.Backup, primary, stringResource(R.string.create_backup), stringResource(R.string.create_backup_sub)) {
                 if (!busy) jsonLauncher.launch("moneo-${LocalDate.now()}.json")
-            }
-            Divider()
-            SettingsRow(Icons.Rounded.Storage, MaterialTheme.colorScheme.tertiary, stringResource(R.string.export_sqlite), stringResource(R.string.export_sqlite_sub)) {
-                if (!busy) sqliteLauncher.launch("moneo-${LocalDate.now()}.db")
             }
             Divider()
             SettingsRow(Icons.Rounded.Restore, colors.warning, stringResource(R.string.restore_backup), stringResource(R.string.restore_backup_sub)) {
@@ -429,6 +435,18 @@ fun MoreScreen(
             Divider()
             SettingsRow(Icons.Rounded.PrivacyTip, MaterialTheme.colorScheme.onSurfaceVariant, stringResource(R.string.privacy_policy), stringResource(R.string.privacy_policy_sub)) {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_POLICY_URL)))
+            }
+            Divider()
+            SettingsRow(Icons.Rounded.Star, colors.warning, stringResource(R.string.rate_app), stringResource(R.string.rate_app_sub)) {
+                AppStore.openListing(context)
+            }
+            Divider()
+            SettingsRow(Icons.Rounded.Share, MaterialTheme.colorScheme.primary, stringResource(R.string.share_app), stringResource(R.string.share_app_sub)) {
+                AppStore.share(context)
+            }
+            Divider()
+            SettingsRow(Icons.Rounded.MailOutline, MaterialTheme.colorScheme.tertiary, stringResource(R.string.send_feedback), stringResource(R.string.send_feedback_sub)) {
+                if (!AppStore.sendFeedback(context)) scope.launch { snackbar.showSnackbar(str(R.string.no_email_app)) }
             }
         }
     }
@@ -500,6 +518,10 @@ private fun LanguageDialog(selected: String?, onDismiss: () -> Unit, onSelect: (
 private const val PRIVACY_POLICY_URL = "https://prosekmiha.github.io/moneo-finance-app/privacy-policy.html"
 
 private fun formatMinutes(m: Int) = "%d:%02d".format(m / 60, m % 60)
+
+private fun formatDateTime(context: Context, millis: Long) = DateUtils.formatDateTime(
+    context, millis, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

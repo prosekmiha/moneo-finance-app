@@ -4,18 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.moneo.data.db.entity.DebtDirection
-import si.moneo.data.db.entity.DebtEntity
-import si.moneo.data.db.entity.SubscriptionEntity
+import si.moneo.data.db.entity.RecurrenceFrequency
+import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.TransactionSource
 import si.moneo.data.db.entity.TransactionType
 import si.moneo.ui.TransactionUi
-import si.moneo.ui.UpcomingKind
 import si.moneo.ui.buildYearReview
-import si.moneo.ui.joinTags
 import si.moneo.ui.overallBudget
-import si.moneo.ui.parseTags
-import si.moneo.ui.tagSummaries
 import si.moneo.ui.upcomingPayments
 import java.time.LocalDate
 import java.time.Month
@@ -28,37 +23,31 @@ class ReportsTest {
 
     private fun tx(
         cents: Long, date: LocalDate, type: TransactionType = TransactionType.EXPENSE,
-        tags: List<String> = emptyList(), subscription: String? = null,
+        subscription: String? = null, rule: String? = null,
     ) = TransactionUi(
         uid = "$cents-$date-$type", type = type, amountCents = cents, date = date, comment = "",
         categoryUid = null, categoryTitle = null, categoryColor = null, accountUid = null, accountTitle = null,
-        source = TransactionSource.MANUAL, confirmed = true, subscriptionUid = subscription, tags = tags,
+        source = TransactionSource.MANUAL, confirmed = true, subscriptionUid = subscription, recurringRuleUid = rule,
     )
 
-    @Test fun tagsAreTrimmedAndDeduplicated() {
-        assertEquals(listOf("Dopust", "hrana"), parseTags(" Dopust, hrana ,dopust,, "))
-        assertEquals("Dopust, hrana", joinTags(listOf("Dopust", "hrana")))
-    }
-
-    @Test fun tagSummaryIgnoresCase() {
-        val s = tagSummaries(listOf(tx(1000, today, tags = listOf("Dopust")), tx(500, today.minusDays(2), tags = listOf("dopust"))))
-        assertEquals(1, s.size)
-        assertEquals(1500, s.first().expenseCents)
-        assertEquals(2, s.first().count)
-    }
+    private fun rule(title: String, next: LocalDate, enabled: Boolean = true, end: LocalDate? = null, type: TransactionType = TransactionType.EXPENSE) =
+        RecurringRuleEntity(
+            title = title, type = type, amountCents = 1000, frequency = RecurrenceFrequency.MONTHLY,
+            nextDueDate = next.millis(), enabled = enabled, endDate = end?.millis(),
+        )
 
     @Test fun upcomingWithinSevenDaysOnly() {
-        val subs = listOf(
-            SubscriptionEntity(title = "Netflix", amountCents = 1299, nextPaymentDate = today.plusDays(2).millis(), billingDay = 17),
-            SubscriptionEntity(title = "Spotify", amountCents = 1099, nextPaymentDate = today.plusDays(20).millis(), billingDay = 5),
+        val rules = listOf(
+            rule("Spotify", today.plusDays(20)),
+            rule("Plača", today.plusDays(5), type = TransactionType.INCOME),
+            rule("Netflix", today.plusDays(2)),
+            rule("Ustavljena", today.plusDays(1), enabled = false),
+            rule("Končana", today.plusDays(3), end = today),
         )
-        val debts = listOf(
-            DebtEntity(person = "Marko", direction = DebtDirection.LENT, amountCents = 5000, date = 0, dueDate = today.minusDays(1).millis()),
-            DebtEntity(person = "Ana", direction = DebtDirection.BORROWED, amountCents = 2000, repaidCents = 2000, date = 0, dueDate = today.millis()),
-        )
-        val up = upcomingPayments(subs, emptyList(), debts, today)
-        assertEquals(listOf("Marko", "Netflix"), up.map { it.title }) // zapadel dolg + naročnina; Spotify predaleč, Ana poravnano
-        assertEquals(UpcomingKind.DEBT_OWED_TO_ME, up.first().kind)
+        val up = upcomingPayments(rules, today)
+        // Spotify predaleč, ustavljena in končana se ne pokažeta; po datumu
+        assertEquals(listOf("Netflix", "Plača"), up.map { it.title })
+        assertEquals(TransactionType.INCOME, up.last().type)
     }
 
     @Test fun overallBudgetForecast() {
@@ -74,14 +63,16 @@ class ReportsTest {
             tx(50000, LocalDate.of(2026, 3, 5)),
             tx(20000, LocalDate.of(2026, 5, 5)),
             tx(1299, LocalDate.of(2026, 5, 17), subscription = "s1"),
+            tx(700, LocalDate.of(2026, 6, 1), rule = "r1"),
             tx(40000, LocalDate.of(2025, 3, 5)),
         )
         val r = buildYearReview(txs, emptyList(), 2026, today)
         assertEquals(200000, r.incomeCents)
-        assertEquals(71299, r.expenseCents)
+        assertEquals(71999, r.expenseCents)
         assertEquals(Month.MARCH, r.mostExpensiveMonth!!.month.month)
-        assertEquals(Month.MAY, r.cheapestMonth!!.month.month)
-        assertEquals(1299, r.subscriptionsCents)
+        assertEquals(Month.JUNE, r.cheapestMonth!!.month.month)
+        // nekdanje naročnine + ponavljajoča plačila
+        assertEquals(1999, r.recurringCents)
         assertEquals(50000, r.biggestExpense!!.amountCents)
         assertTrue(r.expenseDeltaPct!! > 0)
         assertEquals(listOf(2026, 2025), r.availableYears)

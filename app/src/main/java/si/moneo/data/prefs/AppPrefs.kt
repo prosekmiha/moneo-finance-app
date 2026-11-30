@@ -21,11 +21,6 @@ class AppPrefs(context: Context) {
         get() = sp.getBoolean("app_lock", false)
         set(v) = sp.edit { putBoolean("app_lock", v) }
 
-    /** Cilj, v katerega gre zaokrožitev stroškov (null = izklopljeno). */
-    var roundUpGoalUid: String?
-        get() = sp.getString("round_up_goal", null)
-        set(v) = sp.edit { putString("round_up_goal", v) }
-
     /** Skrij zneske stanja na zaslonu (zasebnost, npr. v javnosti). */
     var hideBalance: Boolean
         get() = sp.getBoolean("hide_balance", false)
@@ -118,6 +113,21 @@ class AppPrefs(context: Context) {
     var localizedDefaultsFor: String?
         get() = sp.getString("localized_defaults_for", null)
         set(v) = sp.edit { putString("localized_defaults_for", v) }
+
+    /** Čas zadnjega obvestila, ki ga je prejel poslušalec bančnih obvestil (0 = še nobenega). */
+    var bankLastSeenAt: Long
+        get() = sp.getLong("bank_last_seen_at", 0)
+        set(v) = sp.edit { putLong("bank_last_seen_at", v) }
+
+    /** Čas zadnjega obvestila, prepoznanega kot plačilo (0 = še nobenega). */
+    var bankLastMatchedAt: Long
+        get() = sp.getLong("bank_last_matched_at", 0)
+        set(v) = sp.edit { putLong("bank_last_matched_at", v) }
+
+    /** Samodejna prošnja za oceno v Trgovini Play je bila že prikazana (vprašamo le enkrat). */
+    var reviewPrompted: Boolean
+        get() = sp.getBoolean("review_prompted", false)
+        set(v) = sp.edit { putBoolean("review_prompted", v) }
 
     /** Zadnji mesec (yyyy-MM), za katerega je bil poslan povzetek. */
     var lastSummaryMonth: String?

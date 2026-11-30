@@ -23,13 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -145,8 +144,8 @@ fun YearReviewScreen(vm: MainViewModel, initialYear: Int, onBack: () -> Unit) {
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.md)) {
                         Highlight(
-                            Icons.Rounded.Subscriptions, colors.expense, stringResource(R.string.subscriptions),
-                            if (r.subscriptionsCents > 0) formatCents(r.subscriptionsCents) + "\n" + stringResource(R.string.pct_of_expenses, stringResource(R.string.percent, percentOf(r.subscriptionsCents, r.expenseCents))) else null,
+                            Icons.Rounded.Autorenew, colors.expense, stringResource(R.string.recurring_payments),
+                            if (r.recurringCents > 0) formatCents(r.recurringCents) + "\n" + stringResource(R.string.pct_of_expenses, stringResource(R.string.percent, percentOf(r.recurringCents, r.expenseCents))) else null,
                             Modifier.weight(1f),
                         )
                         Highlight(
@@ -159,12 +158,6 @@ fun YearReviewScreen(vm: MainViewModel, initialYear: Int, onBack: () -> Unit) {
                                 } + if (year == thisYear) "\n" + str(R.string.same_period_ly_short) else ""
                             },
                             Modifier.weight(1f),
-                        )
-                    }
-                    r.topTag?.let { t ->
-                        Highlight(
-                            Icons.AutoMirrored.Rounded.Label, accentFor(t.tag), stringResource(R.string.top_tag),
-                            "${t.tag} · ${formatCents(t.expenseCents)}", Modifier.fillMaxWidth(),
                         )
                     }
                 }

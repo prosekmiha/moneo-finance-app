@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Celebration
-import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import si.moneo.data.db.entity.CategoryEntity
 import si.moneo.data.db.entity.TransactionType
 import si.moneo.ui.OverallBudget
-import si.moneo.ui.UpcomingKind
 import si.moneo.ui.UpcomingPayment
 import si.moneo.ui.components.CategoryIcon
 import si.moneo.ui.components.IconBadge
@@ -38,16 +35,15 @@ import si.moneo.ui.formatCents
 import si.moneo.ui.relativeDayLabel
 import si.moneo.ui.theme.Finance
 import si.moneo.ui.theme.Spacing
-import java.time.LocalDate
 import kotlin.math.roundToInt
 
-/** "V naslednjih 7 dneh": naročnine, ponavljajoča plačila in roki dolgov. */
+/** "V naslednjih 7 dneh": ponavljajoča plačila. */
 @Composable
 fun UpcomingCard(
     items: List<UpcomingPayment>,
     categories: List<CategoryEntity>,
     hidden: Boolean,
-    onOpen: (UpcomingPayment) -> Unit,
+    onOpen: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Finance.colors
@@ -65,29 +61,19 @@ fun UpcomingCard(
         Spacer(Modifier.height(Spacing.sm))
         items.take(5).forEach { p ->
             val cat = categories.firstOrNull { it.uid == p.categoryUid }
-            val overdue = p.date.isBefore(LocalDate.now())
             SoftCard(
                 Modifier.fillMaxWidth(), color = androidx.compose.ui.graphics.Color.Transparent,
-                onClick = { onOpen(p) }, contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = 8.dp),
+                onClick = onOpen, contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (p.kind == UpcomingKind.DEBT_I_OWE || p.kind == UpcomingKind.DEBT_OWED_TO_ME) {
-                        IconBadge(Icons.Rounded.Handshake, if (p.kind == UpcomingKind.DEBT_I_OWE) colors.expense else colors.income, size = 36.dp)
-                    } else {
-                        CategoryIcon(cat?.title ?: p.title, cat?.color, type = p.type, size = 36.dp)
-                    }
+                    CategoryIcon(cat?.title ?: p.title, cat?.color, type = p.type, size = 36.dp)
                     Spacer(Modifier.width(Spacing.md))
                     Column(Modifier.weight(1f)) {
                         Text(p.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            when (p.kind) {
-                                UpcomingKind.SUBSCRIPTION -> stringResource(R.string.kind_subscription)
-                                UpcomingKind.RECURRING -> stringResource(R.string.kind_recurring)
-                                UpcomingKind.DEBT_I_OWE -> stringResource(R.string.kind_debt_i_owe)
-                                UpcomingKind.DEBT_OWED_TO_ME -> stringResource(R.string.kind_debt_owed)
-                            } + " · " + relativeDayLabel(p.date),
+                            relativeDayLabel(p.date),
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (overdue) colors.expense else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Text(
@@ -138,25 +124,3 @@ fun OverallBudgetCard(budget: OverallBudget, onClick: () -> Unit, modifier: Modi
     }
 }
 
-/** Ob koncu/začetku leta povabi k letnemu pregledu. */
-@Composable
-fun YearReviewPromo(year: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    SoftCard(modifier.fillMaxWidth(), onClick = onClick, color = MaterialTheme.colorScheme.primaryContainer, contentPadding = PaddingValues(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(Icons.Rounded.Celebration, MaterialTheme.colorScheme.primary, size = 40.dp)
-            Spacer(Modifier.width(Spacing.md))
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.year_in_numbers, year), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Text(stringResource(R.string.year_promo_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
-            }
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
-        }
-    }
-}
-
-/** Leto za letni pregled na Domov: od 15. decembra tekoče, v januarju prejšnje; sicer null. */
-fun yearReviewPromoYear(today: LocalDate = LocalDate.now()): Int? = when {
-    today.monthValue == 12 && today.dayOfMonth >= 15 -> today.year
-    today.monthValue == 1 -> today.year - 1
-    else -> null
-}

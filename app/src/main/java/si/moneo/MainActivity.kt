@@ -4,6 +4,7 @@ import si.moneo.ui.theme.Radius
 import si.moneo.R
 import si.moneo.ui.str
 import androidx.compose.ui.res.stringResource
+import android.app.Activity
 import android.content.Intent
 import android.Manifest
 import android.content.pm.PackageManager
@@ -17,6 +18,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import si.moneo.feature.notifications.BankNotificationListenerService
+import si.moneo.feature.review.AppStore
 import si.moneo.feature.widget.FavoritesWidgetProvider
 import si.moneo.feature.widget.QuickAddWidgetProvider
 import androidx.lifecycle.lifecycleScope
@@ -81,7 +84,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Mic
@@ -107,7 +109,6 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -142,9 +143,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import si.moneo.data.db.entity.TransactionType
-import si.moneo.feature.ocr.ReceiptScanActivity
 import si.moneo.feature.voice.VoiceInputActivity
 import si.moneo.ui.MainViewModel
 import si.moneo.ui.TransactionUi
@@ -161,13 +162,9 @@ import si.moneo.ui.home.HomeScreen
 import si.moneo.ui.more.MoreScreen
 import si.moneo.ui.onboarding.OnboardingScreen
 import si.moneo.ui.search.SearchScreen
-import si.moneo.ui.subscriptions.SubscriptionsScreen
 import si.moneo.ui.plan.PlanScreen
 import si.moneo.ui.recurring.RecurringScreen
-import si.moneo.ui.debts.DebtsScreen
 import si.moneo.ui.favorites.FavoritesScreen
-import si.moneo.ui.tags.TagDetailScreen
-import si.moneo.ui.tags.TagsScreen
 import si.moneo.ui.year.YearReviewScreen
 import si.moneo.ui.stats.StatsScreen
 import si.moneo.ui.theme.Finance
@@ -186,20 +183,15 @@ object Routes {
     const val CATEGORIES = "categories"
     const val ACCOUNTS = "accounts"
     const val SEARCH = "search"
-    const val SUBSCRIPTIONS = "subscriptions"
     const val PLAN = "plan"
     const val RECURRING = "recurring"
     const val FAVORITES = "favorites"
-    const val DEBTS = "debts"
-    const val TAGS = "tags"
-    const val TAG = "tag/{name}"
     const val YEAR = "year/{year}"
 
     val topLevel = setOf(HOME, STATS, PLAN, MORE)
 
     fun goal(uid: String) = "goal/$uid"
     fun category(uid: String) = "category/$uid"
-    fun tag(name: String) = "tag/" + android.net.Uri.encode(name)
     fun year(year: Int = java.time.LocalDate.now().year) = "year/$year"
 }
 
@@ -241,6 +233,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        BankNotificationListenerService.rebindIfNeeded(this)
         if (prefs.appLock && backgroundedAt > 0 && System.currentTimeMillis() - backgroundedAt > LOCK_AFTER_MS) locked = true
     }
 
@@ -357,7 +350,6 @@ private fun App(
     var showAdd by rememberSaveable { mutableStateOf(false) }
     var quickMenu by remember { mutableStateOf(false) }
     var goalEditor by rememberSaveable { mutableStateOf<GoalEditorTarget>(null) }
-    val addSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     fun openAdd(type: TransactionType) {
         vm.startDraft(type)
@@ -390,6 +382,17 @@ private fun App(
         ) {
             prefs.askedNotificationPermission = true
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Enkratna prošnja za oceno po dovolj vnosih; počakamo, da se list za vnos zapre
+    LaunchedEffect(Unit) {
+        vm.reviewPrompt.collect {
+            val activity = context as? Activity ?: return@collect
+            if (prefs.reviewPrompted || !AppStore.installedLongEnough(context)) return@collect
+            prefs.reviewPrompted = true
+            delay(800)
+            AppStore.requestReview(activity)
         }
     }
 
@@ -481,10 +484,7 @@ private fun App(
                             onNewGoal = { goalEditor = "" },
                             onOpenCategory = { nav.navigate(Routes.category(it)) },
                             onOpenCategories = { nav.navigate(Routes.CATEGORIES) },
-                            onOpenSubscriptions = { nav.navigate(Routes.SUBSCRIPTIONS) },
-                            onOpenDebts = { nav.navigate(Routes.DEBTS) },
                             onOpenRecurring = { nav.navigate(Routes.RECURRING) },
-                            onOpenYearReview = { nav.navigate(Routes.year(it)) },
                             contentPadding = padding,
                         )
                     }
@@ -493,7 +493,6 @@ private fun App(
                             vm,
                             onOpenCategory = { nav.navigate(Routes.category(it)) },
                             onOpenYearReview = { nav.navigate(Routes.year()) },
-                            onOpenTags = { nav.navigate(Routes.TAGS) },
                             contentPadding = padding,
                         )
                     }
@@ -502,9 +501,7 @@ private fun App(
                             vm,
                             onOpenGoals = { nav.navigate(Routes.GOALS) },
                             onNewGoal = { goalEditor = "" },
-                            onOpenSubscriptions = { nav.navigate(Routes.SUBSCRIPTIONS) },
                             onOpenRecurring = { nav.navigate(Routes.RECURRING) },
-                            onOpenDebts = { nav.navigate(Routes.DEBTS) },
                             onOpenBudgets = { nav.navigate(Routes.CATEGORIES) },
                             contentPadding = padding,
                         )
@@ -553,13 +550,7 @@ private fun App(
                     screen(Routes.SEARCH) {
                         SearchScreen(vm, onBack = { nav.popBackStack() }, onEdit = ::openDetail)
                     }
-                    screen(Routes.SUBSCRIPTIONS) { SubscriptionsScreen(vm, onBack = { nav.popBackStack() }) }
                     screen(Routes.FAVORITES) { FavoritesScreen(vm, onBack = { nav.popBackStack() }) }
-                    screen(Routes.DEBTS) { DebtsScreen(vm, onBack = { nav.popBackStack() }) }
-                    screen(Routes.TAGS) { TagsScreen(vm, onBack = { nav.popBackStack() }, onOpen = { nav.navigate(Routes.tag(it)) }) }
-                    screen(Routes.TAG) { entry ->
-                        TagDetailScreen(vm, entry.arguments?.getString("name").orEmpty(), onBack = { nav.popBackStack() }, onOpenTransaction = ::openDetail)
-                    }
                     screen(Routes.YEAR) { entry ->
                         YearReviewScreen(
                             vm, entry.arguments?.getString("year")?.toIntOrNull() ?: java.time.LocalDate.now().year,
@@ -616,22 +607,21 @@ private fun App(
                     },
                 )
             }
-        }
 
-        if (showAdd) {
-            AddTransactionSheet(
-                vm = vm,
-                sheetState = addSheetState,
-                onDismiss = {
-                    scope.launch { addSheetState.hide() }.invokeOnCompletion { showAdd = false }
-                },
-            )
+            // Celozaslonski sloj za vnos (znotraj glavnega okna, ne kot Dialog — glej AddTransactionSheet)
+            if (showAdd) {
+                AddTransactionSheet(
+                    vm = vm,
+                    onDismiss = {
+                        showAdd = false
+                    },
+                )
+            }
         }
 
         detailUid?.let { uid ->
             val all by vm.allTransactions.collectAsStateWithLifecycle()
             val rules by vm.activeRules.collectAsStateWithLifecycle()
-            val subscriptions by vm.subscriptions.collectAsStateWithLifecycle()
             val tx = all.firstOrNull { it.uid == uid }
             // izbrisana (npr. drugje) - zapri pregled; dokler se seznam nalaga, ne kaži ničesar
             LaunchedEffect(tx == null, all.isEmpty()) { if (tx == null && all.isNotEmpty()) detailUid = null }
@@ -639,7 +629,6 @@ private fun App(
                 TransactionDetailSheet(
                     tx = tx,
                     ruleTitle = tx.recurringRuleUid?.let { r -> rules.firstOrNull { it.uid == r }?.title },
-                    subscriptionTitle = tx.subscriptionUid?.let { s -> subscriptions.firstOrNull { it.uid == s }?.title },
                     onDismiss = { detailUid = null },
                     onEdit = {
                         detailUid = null
@@ -855,9 +844,6 @@ private fun QuickAddMenu(
         Triple(Icons.Rounded.Mic, stringResource(R.string.quick_voice), MaterialTheme.colorScheme.primary) to {
             onDismiss(); context.startActivity(Intent(context, VoiceInputActivity::class.java))
         },
-        Triple(Icons.Rounded.DocumentScanner, stringResource(R.string.quick_receipt), colors.warning) to {
-            onDismiss(); context.startActivity(Intent(context, ReceiptScanActivity::class.java))
-        },
     )
     if (besideRail) {
         // Ob stranski navigaciji: navpičen seznam desno od gumba "+"
@@ -889,7 +875,7 @@ private fun QuickAddMenu(
     }
     Box(Modifier.fillMaxSize().navigationBarsPadding(), contentAlignment = Alignment.BottomCenter) {
         // Pahljača nad gumbom "+"
-        val offsets = listOf(-132 to -84, -48 to -150, 48 to -150, 132 to -84)
+        val offsets = listOf(-112 to -96, 0 to -156, 112 to -96)
         actions.forEachIndexed { i, (meta, action) ->
             val (icon, label, tint) = meta
             AnimatedVisibility(

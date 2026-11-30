@@ -17,7 +17,6 @@ import si.moneo.data.db.entity.GoalContributionEntity
 import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.SavingsGoalEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.db.entity.TransactionEntity
 import si.moneo.data.db.entity.TransactionSource
 import si.moneo.data.db.entity.TransactionType
@@ -43,11 +42,10 @@ class Converters {
         RecurringRuleEntity::class,
         SavingsGoalEntity::class,
         GoalContributionEntity::class,
-        SubscriptionEntity::class,
         FavoriteEntity::class,
         DebtEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -58,11 +56,37 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun transferDao(): TransferDao
     abstract fun recurringRuleDao(): RecurringRuleDao
     abstract fun goalDao(): GoalDao
-    abstract fun subscriptionDao(): SubscriptionDao
     abstract fun favoriteDao(): FavoriteDao
     abstract fun debtDao(): DebtDao
 
     companion object {
+        /**
+         * v9: naročnine postanejo ponavljajoča pravila (isti uid, odhodek, samodejni zapis).
+         * Pravila dobijo opomnik pred plačilom in opombo; povezava za upravljanje se doda opombi.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE recurring_rules ADD COLUMN remindDaysBefore INTEGER")
+                db.execSQL("ALTER TABLE recurring_rules ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "INSERT OR IGNORE INTO recurring_rules (uid, title, type, amountCents, categoryUid, accountUid, " +
+                        "frequency, `interval`, nextDueDate, billingDay, endDate, autoAdd, enabled, remindDaysBefore, note, " +
+                        "createdAt, updatedAt, deleted) " +
+                        "SELECT uid, title, 'EXPENSE', amountCents, categoryUid, accountUid, frequency, `interval`, " +
+                        "nextPaymentDate, billingDay, endDate, 1, " +
+                        "CASE WHEN active = 1 AND (endDate IS NULL OR nextPaymentDate <= endDate) THEN 1 ELSE 0 END, " +
+                        "remindDaysBefore, " +
+                        "CASE WHEN url = '' THEN note WHEN note = '' THEN url ELSE note || char(10) || url END, " +
+                        "createdAt, updatedAt, deleted FROM subscriptions"
+                )
+                db.execSQL(
+                    "UPDATE transactions SET recurringRuleUid = subscriptionUid " +
+                        "WHERE subscriptionUid IS NOT NULL AND recurringRuleUid IS NULL"
+                )
+                db.execSQL("DROP TABLE IF EXISTS subscriptions")
+            }
+        }
+
         /** v8: uporabnik izbere privzeti račun; obstoječim namestitvam je to "Glavni račun". */
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -156,7 +180,7 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "moje_finance.db",
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { instance = it }
             }
     }
 }

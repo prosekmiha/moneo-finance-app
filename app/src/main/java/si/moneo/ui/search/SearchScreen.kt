@@ -81,7 +81,6 @@ fun SearchScreen(vm: MainViewModel, onBack: () -> Unit, onEdit: (TransactionUi) 
     val results by vm.searchResults.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val accounts by vm.accounts.collectAsStateWithLifecycle()
-    val tags by vm.tags.collectAsStateWithLifecycle()
     var showFilters by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -149,7 +148,7 @@ fun SearchScreen(vm: MainViewModel, onBack: () -> Unit, onEdit: (TransactionUi) 
         }
         AnimatedVisibility(showFilters) {
             AdvancedFilters(
-                filter, accounts, tags.map { it.tag },
+                filter, accounts,
                 onChange = ::update,
                 modifier = Modifier.padding(start = Spacing.screen, end = Spacing.screen, top = Spacing.md),
             )
@@ -218,13 +217,12 @@ private fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
-/** Napredni filtri: obdobje (s hitrimi izbirami), razpon zneska, račun, oznaka. */
+/** Napredni filtri: obdobje (s hitrimi izbirami), razpon zneska, račun. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdvancedFilters(
     filter: SearchFilter,
     accounts: List<si.moneo.data.db.entity.AccountEntity>,
-    tags: List<String>,
     onChange: (SearchFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -272,25 +270,17 @@ private fun AdvancedFilters(
                     shape = RoundedCornerShape(Radius.md), modifier = Modifier.weight(1f),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                if (accounts.size > 1) {
-                    DropdownField(
-                        stringResource(R.string.account), listOf<Pair<String?, String>>(null to stringResource(R.string.all_masc)) + accounts.map { it.uid to it.title },
-                        filter.accountUid, { onChange(filter.copy(accountUid = it)) }, Modifier.weight(1f),
-                    )
-                }
-                if (tags.isNotEmpty()) {
-                    DropdownField(
-                        stringResource(R.string.tag), listOf<Pair<String?, String>>(null to stringResource(R.string.all_fem)) + tags.map { it to "#$it" },
-                        filter.tag, { onChange(filter.copy(tag = it)) }, Modifier.weight(1f),
-                    )
-                }
+            if (accounts.size > 1) {
+                DropdownField(
+                    stringResource(R.string.account), listOf<Pair<String?, String>>(null to stringResource(R.string.all_masc)) + accounts.map { it.uid to it.title },
+                    filter.accountUid, { onChange(filter.copy(accountUid = it)) }, Modifier.fillMaxWidth(),
+                )
             }
             if (filter.advancedCount > 0) {
                 TextButton(onClick = {
                     minText = ""
                     maxText = ""
-                    onChange(filter.copy(from = null, to = null, minCents = null, maxCents = null, accountUid = null, tag = null))
+                    onChange(filter.copy(from = null, to = null, minCents = null, maxCents = null, accountUid = null))
                 }) { Text(stringResource(R.string.clear_filters)) }
             }
         }

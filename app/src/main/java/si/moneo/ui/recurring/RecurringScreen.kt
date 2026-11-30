@@ -60,6 +60,8 @@ import si.moneo.data.db.entity.CategoryEntity
 import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.TransactionType
+import si.moneo.domain.recurring.BillingCycle
+import si.moneo.domain.recurring.billingLabel
 import si.moneo.ui.MainViewModel
 import si.moneo.ui.SubscriptionSuggestion
 import si.moneo.ui.components.CategoryIcon
@@ -86,17 +88,15 @@ import java.time.ZoneId
 private class RuleEditTarget(val rule: RecurringRuleEntity?)
 
 /**
- * Ponavljajoča plačila (najemnina, plača, zavarovanje ...): seznam pravil, zaznani redni prihodki
- * in urejevalnik. Naročnine (Netflix ...) imajo svoj zaslon.
+ * Ponavljajoča plačila (najemnina, plača, zavarovanje, naročnine ...): seznam pravil,
+ * zaznana redna plačila in urejevalnik.
  */
 @Composable
 fun RecurringScreen(vm: MainViewModel, onBack: () -> Unit) {
     val rules by vm.activeRules.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val accounts by vm.accounts.collectAsStateWithLifecycle()
-    val allSuggestions by vm.subscriptionSuggestions.collectAsStateWithLifecycle()
-    // Zaznani stroški gredo med naročnine, tu so redni prihodki (plača, regres ...)
-    val suggestions = allSuggestions.filter { it.type == TransactionType.INCOME }
+    val suggestions by vm.subscriptionSuggestions.collectAsStateWithLifecycle()
     val snackbar = LocalSnackbar.current
     val scope = rememberCoroutineScope()
     var ruleEditor by remember { mutableStateOf<RuleEditTarget?>(null) }
@@ -133,14 +133,21 @@ fun RecurringScreen(vm: MainViewModel, onBack: () -> Unit) {
                     }
                 }
             }
-            if (suggestions.isNotEmpty()) {
-                item { SectionHeader(stringResource(R.string.detected_regular_income), Modifier.padding(top = Spacing.sm)) }
-                items(suggestions.take(5), key = { "s-" + it.key }) { s ->
-                    SoftCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
-                        SuggestionRow(s, onAccept = {
-                            vm.acceptSuggestion(s)
-                            scope.launch { snackbar.showSnackbar(str(R.string.added_named, s.title)) }
-                        }, onDismiss = { vm.dismissSuggestion(s) })
+            // Zaznana redna plačila: najprej stroški (naročnine, najemnina ...), nato prihodki (plača ...)
+            listOf(
+                TransactionType.EXPENSE to R.string.detected_regular_expenses,
+                TransactionType.INCOME to R.string.detected_regular_income,
+            ).forEach { (suggestionType, headerRes) ->
+                val ofType = suggestions.filter { it.type == suggestionType }
+                if (ofType.isNotEmpty()) {
+                    item(key = "sh-" + suggestionType.name) { SectionHeader(stringResource(headerRes), Modifier.padding(top = Spacing.sm)) }
+                    items(ofType.take(5), key = { "s-" + it.key }) { s ->
+                        SoftCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                            SuggestionRow(s, onAccept = {
+                                vm.acceptSuggestion(s)
+                                scope.launch { snackbar.showSnackbar(str(R.string.added_named, s.title)) }
+                            }, onDismiss = { vm.dismissSuggestion(s) })
+                        }
                     }
                 }
             }
@@ -164,11 +171,19 @@ fun RecurringScreen(vm: MainViewModel, onBack: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(rule.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${frequencyLabel(rule.frequency).replaceFirstChar { it.uppercase() }} · " +
+                                "${billingLabel(rule.frequency, rule.interval).replaceFirstChar { it.uppercase() }} · " +
                                     if (rule.enabled) stringResource(R.string.next_on, shortDate(next), relativeDayLabel(next)) else stringResource(R.string.disabled),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (rule.note.isNotBlank()) {
+                                Text(
+                                    rule.note.lineSequence().first(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         Text(
                             (if (rule.type == TransactionType.INCOME) "+" else "−") + formatCents(rule.amountCents),
@@ -226,6 +241,13 @@ fun frequencyLabel(f: RecurrenceFrequency) = when (f) {
     RecurrenceFrequency.YEARLY -> str(R.string.freq_yearly)
 }
 
+/** "Brez opomnika", "Na dan plačila", "3 dni prej" ... */
+private fun reminderLabel(days: Int?): String = when (days) {
+    null -> str(R.string.reminder_none)
+    0 -> str(R.string.reminder_same_day)
+    else -> str(R.string.reminder_days_before, qty(R.plurals.days_count, days, days))
+}
+
 @Composable
 private fun SuggestionRow(s: SubscriptionSuggestion, onAccept: () -> Unit, onDismiss: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = Spacing.lg, end = 4.dp, top = Spacing.md, bottom = Spacing.md), verticalAlignment = Alignment.CenterVertically) {
@@ -263,7 +285,10 @@ private fun RuleSheet(
     var title by remember { mutableStateOf(rule?.title ?: "") }
     var amount by remember { mutableStateOf(rule?.amountCents?.let(::centsToInput) ?: "") }
     var type by remember { mutableStateOf(rule?.type ?: TransactionType.EXPENSE) }
-    var frequency by remember { mutableStateOf(rule?.frequency ?: RecurrenceFrequency.MONTHLY) }
+    // Obdobje = frekvenca + interval (npr. četrtletno = MONTHLY x 3)
+    var period by remember { mutableStateOf((rule?.frequency ?: RecurrenceFrequency.MONTHLY) to (rule?.interval ?: 1)) }
+    var remindDaysBefore by remember { mutableStateOf(rule?.remindDaysBefore) }
+    var note by remember { mutableStateOf(rule?.note ?: "") }
     var autoAdd by remember { mutableStateOf(rule?.autoAdd ?: true) }
     var categoryUid by remember { mutableStateOf(rule?.categoryUid) }
     var accountUid by remember { mutableStateOf(rule?.accountUid) }
@@ -315,7 +340,20 @@ private fun RuleSheet(
                     accountUid, { accountUid = it }, Modifier.weight(1f),
                 )
             }
-            SegmentedTabs(RecurrenceFrequency.entries.toList(), frequency, { frequency = it }, label = { frequencyLabel(it).replaceFirstChar(Char::uppercase) })
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                // Obdobje, ki ni na seznamu (npr. "vsakih 5 dni" iz starejše različice), ostane izbirno
+                val periods = BillingCycle.entries.map { it.frequency to it.interval }.let { if (period in it) it else it + period }
+                DropdownField(
+                    stringResource(R.string.billing),
+                    periods.map { it to billingLabel(it.first, it.second).replaceFirstChar(Char::uppercase) },
+                    period, { period = it }, Modifier.weight(1f),
+                )
+                DropdownField(
+                    stringResource(R.string.reminder_before_payment),
+                    listOf(null, 0, 1, 3, 7).map { it to reminderLabel(it) },
+                    remindDaysBefore, { remindDaysBefore = it }, Modifier.weight(1f),
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.record_auto_title), style = MaterialTheme.typography.bodyLarge)
@@ -337,18 +375,25 @@ private fun RuleSheet(
                     color = Finance.colors.warning,
                 )
             }
+            OutlinedTextField(
+                note, { note = it }, label = { Text(stringResource(R.string.note)) },
+                shape = RoundedCornerShape(Radius.md), modifier = Modifier.fillMaxWidth(),
+            )
             PillButton(
                 stringResource(R.string.save), Icons.Rounded.Check,
                 onClick = {
                     onSave(
                         (rule ?: RecurringRuleEntity(
-                            title = "", type = type, amountCents = 0, frequency = frequency,
+                            title = "", type = type, amountCents = 0, frequency = period.first,
                             nextDueDate = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
                         )).copy(
                             title = title.trim().ifBlank { str(R.string.rule_default) },
                             type = type,
                             amountCents = cents,
-                            frequency = frequency,
+                            frequency = period.first,
+                            interval = period.second,
+                            remindDaysBefore = remindDaysBefore,
+                            note = note.trim(),
                             nextDueDate = nextDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
                             // Nespremenjen datum ohrani dan obračuna (npr. 31., ko je termin 28. 2.)
                             billingDay = if (rule != null && nextDate == originalNext) (rule.billingDay ?: nextDate.dayOfMonth) else nextDate.dayOfMonth,

@@ -47,7 +47,6 @@ enum class HomeSection(private val labelRes: Int, private val descriptionRes: In
     BUDGETS(R.string.section_budgets, R.string.section_budgets_desc),
     FAVORITES(R.string.favorites, R.string.section_favorites_desc),
     UPCOMING(R.string.section_upcoming, R.string.section_upcoming_desc),
-    YEAR_REVIEW(R.string.section_year_review, R.string.section_year_review_desc),
     GOALS(R.string.savings_goals, R.string.section_goals_desc),
     ;
 

@@ -7,6 +7,28 @@ import si.moneo.ui.qty
 import androidx.compose.ui.res.stringResource
 import si.moneo.ui.fmtDayMonth
 import android.content.Intent
+import android.view.WindowManager
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,18 +39,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,10 +57,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
@@ -48,10 +66,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.StarOutline
-import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -62,11 +78,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SheetState
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -102,7 +115,6 @@ import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.TransactionType
 import si.moneo.data.db.entity.defaultAccount
 import si.moneo.ui.recurring.frequencyLabel
-import si.moneo.feature.ocr.ReceiptScanActivity
 import si.moneo.feature.voice.VoiceInputActivity
 import si.moneo.ui.MainViewModel
 import si.moneo.ui.category.AccountEditorSheet
@@ -117,9 +129,6 @@ import si.moneo.ui.components.LocalSnackbar
 import si.moneo.ui.components.NumPad
 import si.moneo.ui.components.PillButton
 import si.moneo.ui.components.SegmentedTabs
-import si.moneo.ui.components.TagInput
-import si.moneo.ui.joinTags
-import si.moneo.ui.parseTags
 import si.moneo.ui.components.centsToInput
 import si.moneo.ui.components.expressionPreview
 import si.moneo.ui.components.prettyExpression
@@ -134,37 +143,61 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Vnos/urejanje transakcije kot bottom sheet z lastno numerično tipkovnico. */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Vnos/urejanje transakcije kot celozaslonski sloj z lastno numerično tipkovnico.
+ * Ni ga mogoče povleči dol; zapre se z gumbom X, nazaj ali ob shranjevanju.
+ *
+ * Namenoma NI Dialog: Compose Dialog (usePlatformDefaultWidth = false) okno nastavi na fiksno
+ * višino iz screenHeightDp, ki se na nekaterih telefonih (npr. Xiaomi/HyperOS z navigacijskimi
+ * gumbi) ne ujema z dejanskim prostorom okna — spodnji del z gumbom Shrani se je odrezal.
+ * Sloj v glavnem (edge-to-edge) oknu dobi pravo velikost in zanesljive insets.
+ * Klicatelj ga mora postaviti v Box čez cel zaslon, nad ostalo vsebino.
+ */
 @Composable
 fun AddTransactionSheet(
     vm: MainViewModel,
-    sheetState: SheetState,
     onDismiss: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = Radius.xl, topEnd = Radius.xl),
-        // List naj ne seže pod statusno vrstico/izrez kamere, kjer dotike prestreže sistem;
-        // če vsebina ne gre na zaslon, zgornji del zdrsi (tipkovnica in Shrani ostaneta pritrjena)
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
-        // Nižji ročaj od privzetega (48dp), da gre celoten vnos na zaslon brez drsenja
-        dragHandle = {
-            Box(
-                Modifier.padding(vertical = 10.dp).size(width = 32.dp, height = 4.dp)
-                    .clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
-            )
-        },
+    // Drsenje od spodaj ob odprtju in navzdol ob zaprtju; onDismiss šele po koncu animacije
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+    val close = { visible.targetState = false }
+    LaunchedEffect(visible.isIdle, visible.currentState) {
+        if (visible.isIdle && !visible.currentState) onDismiss()
+    }
+    BackHandler(enabled = visible.targetState) { close() }
+
+    // Sistemska tipkovnica (opomba) naj okno skrči, ne zamakne — safeDrawing nato
+    // vsebino postavi nad tipkovnico. Ob zaprtju vrnemo prejšnji način.
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val previous = window?.attributes?.softInputMode
+        @Suppress("DEPRECATION")
+        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        onDispose { if (previous != null) window.setSoftInputMode(previous) }
+    }
+
+    AnimatedVisibility(
+        visibleState = visible,
+        enter = slideInVertically(tween(280)) { it / 3 } + fadeIn(tween(200)),
+        exit = slideOutVertically(tween(220)) { it / 3 } + fadeOut(tween(180)),
     ) {
-        AddTransactionContent(vm, onDone = onDismiss)
+        // Surface prestreže dotike, da ne pridejo do zaslona pod njim
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            AddTransactionContent(vm, onClose = close, onDone = close)
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
+private fun AddTransactionContent(vm: MainViewModel, onClose: () -> Unit, onDone: () -> Unit) {
     val draft by vm.draft.collectAsStateWithLifecycle()
     val isEdit by vm.draftIsEdit.collectAsStateWithLifecycle()
     val allCategories by vm.categories.collectAsStateWithLifecycle()
@@ -172,10 +205,7 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
     val accounts by vm.accounts.collectAsStateWithLifecycle()
     val transferMode by vm.transferMode.collectAsStateWithLifecycle()
     val transfer by vm.transferDraft.collectAsStateWithLifecycle()
-    val goals by vm.goals.collectAsStateWithLifecycle()
-    val knownTags by vm.tags.collectAsStateWithLifecycle()
     var favoriteDialog by remember { mutableStateOf(false) }
-    var showSplit by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val snackbar = LocalSnackbar.current
@@ -261,13 +291,29 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
         categoryGrid.scrollToItem(if (suggestedUid == null && i >= 0) i else 0)
     }
     val categoryTileHeight = 64.dp + with(LocalDensity.current) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
+    val focusManager = LocalFocusManager.current
+    // Ko je odprta sistemska tipkovnica (opomba), numerično skrijemo, da je vse ostalo vidno
+    val imeVisible = WindowInsets.isImeVisible
+    val fontScale = LocalDensity.current.fontScale
 
-    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+    // Celozaslonska postavitev brez drsenja: zgoraj fiksni elementi (znesek, račun/datum, opomba,
+    // ponavljanje), mreža kategorij zapolni preostali prostor in drsi sama zase, spodaj pritrjena
+    // tipkovnica in Shrani. safeDrawing vključuje tudi sistemsko tipkovnico (IME).
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+    // Višina tipk iz dejanskega prostora (ne iz velikosti zaslona): vse razen tipk zasede približno
+    // 480dp (več ob povečani pisavi) + ena vrstica kategorij. Kar ostane, gre tipkam; na nizkih
+    // zaslonih se skrčijo tipke, ne opomba.
+    val reserved = 400.dp + 80.dp * fontScale.coerceAtLeast(1f) + categoryTileHeight
+    val keyHeight = ((maxHeight - reserved) / 4).coerceIn(38.dp, 54.dp)
+    Column(Modifier.fillMaxSize()) {
     Column(
-        Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Spacing.screen),
+        Modifier.weight(1f).fillMaxWidth().padding(horizontal = Spacing.screen).padding(top = Spacing.xs),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose, modifier = Modifier.padding(end = Spacing.xs)) {
+                Icon(Icons.Rounded.Close, stringResource(R.string.cancel))
+            }
             Text(
                 when {
                     transferMode && isEdit -> stringResource(R.string.edit_transfer)
@@ -300,9 +346,6 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
                 IconButton(onClick = { context.startActivity(Intent(context, VoiceInputActivity::class.java)); onDone() }) {
                     Icon(Icons.Rounded.Mic, stringResource(R.string.voice_entry), tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = { context.startActivity(Intent(context, ReceiptScanActivity::class.java)); onDone() }) {
-                    Icon(Icons.Rounded.DocumentScanner, stringResource(R.string.scan_receipt), tint = MaterialTheme.colorScheme.primary)
-                }
             }
         }
 
@@ -321,8 +364,14 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
             onSelectedColor = Color.White,
         )
 
-        // Velik znesek
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        // Velik znesek; tap nanj zapre sistemsko tipkovnico in spet pokaže numerično
+        Column(
+            Modifier.fillMaxWidth().clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) { focusManager.clearFocus() },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             val pulse by animateFloatAsState(if (expression.isEmpty()) 1f else 1.02f, label = "pulse")
             Text(
                 (if (expression.isEmpty()) "0" else prettyExpression(expression)) + " €",
@@ -342,13 +391,13 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
             }
         }
 
-        // Kategorije (prenos jih nima)
+        // Kategorije (prenos jih nima): mreža zapolni ves prostor, ki ostane; ostale vrstice z drsenjem
         if (!transferMode) LazyVerticalGrid(
             columns = GridCells.Adaptive(68.dp),
             state = categoryGrid,
             verticalArrangement = Arrangement.spacedBy(Spacing.xs),
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            modifier = Modifier.fillMaxWidth().height(categoryTileHeight * 2 + Spacing.xs),
+            modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             items(categories, key = { it.uid }) { cat ->
                 val selected = draft.categoryUid == cat.uid
@@ -417,6 +466,7 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
                     vm.transferDraft.value = t.copy(fromAccountUid = t.toAccountUid, toAccountUid = t.fromAccountUid)
                 },
             )
+            Spacer(Modifier.weight(1f))
         }
 
         // Račun + datum
@@ -462,6 +512,8 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
             },
             placeholder = { Text(stringResource(if (transferMode) R.string.note_transfer_hint else R.string.note_hint)) },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             shape = RoundedCornerShape(Radius.md),
             colors = OutlinedTextFieldDefaults.colors(
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
@@ -471,21 +523,9 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // Oznake + ponavljanje + razdelitev v eni vrstici (prihrani prostor, da ni treba drseti)
-        if (!transferMode) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                TagInput(
-                    selected = parseTags(draft.tags),
-                    known = knownTags.map { it.tag },
-                    onChange = { vm.draft.value = vm.draft.value.copy(tags = joinTags(it)) },
-                    modifier = Modifier.weight(1f),
-                )
-                if (!isEdit) RepeatChip(repeat) { repeat = it }
-                // Razdelitev računa na več kategorij (en vnos na kategorijo)
-                if (cents > 0) {
-                    InfoChip(Icons.AutoMirrored.Rounded.CallSplit, "", contentDescription = stringResource(R.string.split_into_categories)) { showSplit = true }
-                }
-            }
+        // Ponavljanje (samo pri novem vnosu)
+        if (!transferMode && !isEdit) {
+            RepeatChip(repeat) { repeat = it }
             AnimatedVisibility(!isEdit && repeat != null) {
                 RepeatAutoSwitch(repeatAuto) { repeatAuto = it }
             }
@@ -507,14 +547,16 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
         Spacer(Modifier.height(Spacing.xs))
     }
 
-    // Pritrjeno spodaj: vedno vidna tipkovnica in gumb Shrani
+    // Pritrjeno spodaj: numerična tipkovnica (skrita, ko je odprta sistemska) in gumb Shrani
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Column(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = Spacing.screen).padding(top = Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        NumPad(expression, onChange = { expression = it }, keyHeight = 46.dp, gap = 6.dp)
+        AnimatedVisibility(!imeVisible) {
+            NumPad(expression, onChange = { expression = it }, keyHeight = keyHeight, gap = 6.dp)
+        }
 
         val transferValid = transfer.fromAccountUid != null && transfer.toAccountUid != null &&
             transfer.fromAccountUid != transfer.toAccountUid
@@ -528,10 +570,8 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
                     vm.saveTransfer()
                     str(if (isEdit) R.string.transfer_updated else R.string.transfer_saved)
                 } else {
-                    val roundUp = vm.saveDraft(repeat, repeatAuto)
-                    val goal = goals.firstOrNull { it.goal.uid == vm.roundUpGoalUid.value }?.goal
+                    vm.saveDraft(repeat, repeatAuto)
                     when {
-                        roundUp > 0 && goal != null -> str(R.string.saved_roundup, formatCents(roundUp), goal.emoji, goal.title)
                         repeat != null -> str(R.string.saved_repeats, frequencyLabel(repeat!!))
                         isEdit -> str(R.string.changes_saved)
                         else -> str(R.string.transaction_added)
@@ -546,6 +586,7 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(52.dp),
         )
         Spacer(Modifier.height(Spacing.xs))
+    }
     }
     }
 
@@ -566,22 +607,6 @@ private fun AddTransactionContent(vm: MainViewModel, onDone: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.cancel)) } },
         ) { DatePicker(state) }
-    }
-
-    if (showSplit) {
-        SplitSheet(
-            totalCents = cents,
-            categories = categories,
-            initialCategoryUid = draft.categoryUid,
-            onDismiss = { showSplit = false },
-            onSave = { parts ->
-                if (expressionPreview(expression) != null) expression = centsToInput(cents)
-                vm.saveSplit(parts)
-                showSplit = false
-                onDone()
-                scope.launch { snackbar.showSnackbar(str(R.string.split_done, qty(R.plurals.entries_acc, parts.size, parts.size))) }
-            },
-        )
     }
 
     if (favoriteDialog) {

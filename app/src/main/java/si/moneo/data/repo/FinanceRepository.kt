@@ -2,7 +2,6 @@ package si.moneo.data.repo
 
 import si.moneo.R
 import si.moneo.ui.str
-import si.moneo.ui.L10n
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
@@ -10,12 +9,10 @@ import kotlinx.coroutines.sync.withLock
 import si.moneo.data.db.AppDatabase
 import si.moneo.data.db.entity.AccountEntity
 import si.moneo.data.db.entity.CategoryEntity
-import si.moneo.data.db.entity.DebtEntity
 import si.moneo.data.db.entity.FavoriteEntity
 import si.moneo.data.db.entity.GoalContributionEntity
 import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.SavingsGoalEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.db.entity.TransactionEntity
 import si.moneo.data.db.entity.TransactionSource
 import si.moneo.data.db.entity.TransactionType
@@ -24,13 +21,11 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.UUID
-import si.moneo.domain.subscriptions.effectiveBillingDay
-import si.moneo.domain.subscriptions.nextAfter
-import si.moneo.domain.subscriptions.nextPaymentAfter
-import si.moneo.domain.subscriptions.occurrencesUntil
+import si.moneo.domain.recurring.effectiveBillingDay
+import si.moneo.domain.recurring.nextAfter
+import si.moneo.domain.recurring.occurrencesUntil
 import si.moneo.domain.goals.autoSavingPlan
 import si.moneo.domain.text.WordMatch
-import si.moneo.domain.subscriptions.paymentsUntil
 
 class FinanceRepository(private val db: AppDatabase) {
 
@@ -40,13 +35,9 @@ class FinanceRepository(private val db: AppDatabase) {
     private val transfers = db.transferDao()
     private val recurring = db.recurringRuleDao()
     private val goals = db.goalDao()
-    private val subscriptions = db.subscriptionDao()
     private val favorites = db.favoriteDao()
-    private val debts = db.debtDao()
-    /** Worker in zagon aplikacije lahko hkrati knjižita naročnine - naj ne podvajata. */
+    /** Worker in zagon aplikacije lahko hkrati knjižita pravila/vplačila - naj ne podvajata. */
     private val chargeLock = Mutex()
-    /** Hkratno shranjevanje dveh naročnin ne sme ustvariti dveh kategorij "Naročnine". */
-    private val categoryLock = Mutex()
 
     val allTransactions: Flow<List<TransactionEntity>> = transactions.observeAll()
     val unconfirmedTransactions: Flow<List<TransactionEntity>> = transactions.observeUnconfirmed()
@@ -56,9 +47,7 @@ class FinanceRepository(private val db: AppDatabase) {
     val activeRecurringRules: Flow<List<RecurringRuleEntity>> = recurring.observeActive()
     val allGoals: Flow<List<SavingsGoalEntity>> = goals.observeGoals()
     val allGoalContributions: Flow<List<GoalContributionEntity>> = goals.observeContributions()
-    val allSubscriptions: Flow<List<SubscriptionEntity>> = subscriptions.observeActive()
     val allFavorites: Flow<List<FavoriteEntity>> = favorites.observeActive()
-    val allDebts: Flow<List<DebtEntity>> = debts.observeActive()
 
     suspend fun saveTransaction(tx: TransactionEntity) {
         val withAccount = if (tx.accountUid == null) {
@@ -104,14 +93,13 @@ class FinanceRepository(private val db: AppDatabase) {
         internal val transactions: List<TransactionEntity>,
         internal val transfers: List<TransferEntity>,
         internal val rules: List<RecurringRuleEntity>,
-        internal val subscriptions: List<SubscriptionEntity>,
         internal val favorites: List<FavoriteEntity>,
     )
 
     /**
-     * Izbriše račun. Z [moveTo] se transakcije, prenosi, začetno stanje, pravila, naročnine in priljubljeni
+     * Izbriše račun. Z [moveTo] se transakcije, prenosi, začetno stanje, pravila in priljubljeni
      * vnosi prenesejo na drug račun (skupno stanje ostane enako); brez njega se transakcije izbrišejo,
-     * pravila, naročnine in priljubljeni pa gredo na privzeti račun. Prenosi na druge račune ostanejo,
+     * pravila in priljubljeni pa gredo na privzeti račun. Prenosi na druge račune ostanejo,
      * ker so del stanja tistih računov.
      */
     suspend fun deleteAccount(uid: String, moveTo: String?): AccountRemoval = db.withTransaction {
@@ -121,7 +109,6 @@ class FinanceRepository(private val db: AppDatabase) {
         val txs = transactions.all().filter { !it.deleted && it.accountUid == uid }
         val trs = transfers.all().filter { !it.deleted && (it.fromAccountUid == uid || it.toAccountUid == uid) }
         val rules = recurring.all().filter { !it.deleted && it.accountUid == uid }
-        val subs = subscriptions.all().filter { !it.deleted && it.accountUid == uid }
         val favs = favorites.all().filter { !it.deleted && it.accountUid == uid }
         val newUid = target?.uid
         if (target != null) {
@@ -139,10 +126,9 @@ class FinanceRepository(private val db: AppDatabase) {
             transactions.upsertAll(txs.map { it.copy(deleted = true, updatedAt = now) })
         }
         recurring.upsertAll(rules.map { it.copy(accountUid = newUid, updatedAt = now) })
-        subscriptions.upsertAll(subs.map { it.copy(accountUid = newUid, updatedAt = now) })
         favorites.upsertAll(favs.map { it.copy(accountUid = newUid, updatedAt = now) })
         accounts.upsert(account.copy(deleted = true, updatedAt = now))
-        AccountRemoval(account, listOfNotNull(account, target), txs, if (target != null) trs else emptyList(), rules, subs, favs)
+        AccountRemoval(account, listOfNotNull(account, target), txs, if (target != null) trs else emptyList(), rules, favs)
     }
 
     /** Razveljavi [deleteAccount]: vse spremenjeno vrne v stanje pred brisanjem. */
@@ -152,10 +138,10 @@ class FinanceRepository(private val db: AppDatabase) {
         transactions.upsertAll(removal.transactions.map { it.copy(updatedAt = now) })
         transfers.upsertAll(removal.transfers.map { it.copy(updatedAt = now) })
         recurring.upsertAll(removal.rules.map { it.copy(updatedAt = now) })
-        subscriptions.upsertAll(removal.subscriptions.map { it.copy(updatedAt = now) })
         favorites.upsertAll(removal.favorites.map { it.copy(updatedAt = now) })
     }
     suspend fun saveRecurringRule(rule: RecurringRuleEntity) = recurring.upsert(rule)
+    suspend fun activeRecurringRules() = recurring.allActive()
 
     suspend fun categoryByUid(uid: String?) = uid?.let { categories.byUid(it) }
     suspend fun accountByUid(uid: String?) = uid?.let { accounts.byUid(it) }
@@ -198,6 +184,9 @@ class FinanceRepository(private val db: AppDatabase) {
 
     /** Ali je bil od [since] naprej ročno vnesen kakšen strošek/prihodek (za večerni opomnik). */
     suspend fun hasManualEntrySince(since: Long): Boolean = transactions.countManualCreatedSince(since) > 0
+
+    /** Število vseh ročnih vnosov (za prošnjo za oceno). */
+    suspend fun manualEntryCount(): Int = transactions.countManualCreatedSince(0)
 
     // ---------- Samodejno varčevanje ----------
 
@@ -259,11 +248,6 @@ class FinanceRepository(private val db: AppDatabase) {
         return tx.uid
     }
 
-    // ---------- Dolgovi ----------
-
-    suspend fun saveDebt(debt: DebtEntity) = debts.upsert(debt)
-    suspend fun openDebtsWithDueDate() = debts.openWithDueDate()
-
     // ---------- Ponavljajoča pravila ----------
 
     /** Zapadli termini pravila, ki še ni zapisalo samodejno (za opomnik). */
@@ -317,73 +301,7 @@ class FinanceRepository(private val db: AppDatabase) {
     private fun millisToDate(millis: Long): LocalDate =
         java.time.Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
 
-    // ---------- Naročnine ----------
-
-    suspend fun saveSubscription(subscription: SubscriptionEntity) = subscriptions.upsert(subscription)
-    suspend fun activeSubscriptions() = subscriptions.allActive()
-
-    /** Kategorija "Naročnine" (odhodek); ustvari jo ob prvi uporabi. */
-    suspend fun subscriptionCategoryUid(): String {
-        categoryLock.withLock {
-            // Najprej naziv v jeziku aplikacije, nato slovenski (kategorija, ustvarjena pred menjavo jezika)
-            listOf(SUBSCRIPTION_CATEGORY, LEGACY_SUBSCRIPTION_CATEGORY).distinct().forEach { title ->
-                categories.byTitle(title)?.takeIf { it.type == TransactionType.EXPENSE }?.let { return it.uid }
-            }
-            val created = CategoryEntity(
-                title = SUBSCRIPTION_CATEGORY,
-                type = TransactionType.EXPENSE,
-                position = (categories.allActive().maxOfOrNull { it.position } ?: 0) + 1,
-                keywords = if (L10n.ready) str(R.string.cat_subscriptions_kw) else "naročnine,naročnina,netflix,spotify,hbo,disney,youtube,icloud,google one,microsoft 365,chatgpt",
-            )
-            categories.upsert(created)
-            return created.uid
-        }
-    }
-
-    /**
-     * Zapadla plačila naročnin zapiše kot odhodke na njihov datum plačila (tudi zamujena, če
-     * aplikacija nekaj dni ni tekla) in premakne naslednje plačilo naprej. Vrne število novih odhodkov.
-     */
-    suspend fun chargeDueSubscriptions(today: LocalDate = LocalDate.now()): Int = chargeLock.withLock {
-        var charged = 0
-        for (sub in subscriptions.due(dateToMillis(today))) {
-            val dates = sub.paymentsUntil(today)
-            if (dates.isEmpty()) continue // naročnina se je že končala
-            val accountUid = sub.accountUid ?: accounts.defaultAccount()?.uid
-            db.withTransaction {
-                dates.forEach { date ->
-                    transactions.upsert(
-                        TransactionEntity(
-                            // Določen uid: isto plačilo se nikoli ne zapiše dvakrat (tudi ne na drugi napravi)
-                            uid = UUID.nameUUIDFromBytes("subscription:${sub.uid}:$date".toByteArray()).toString(),
-                            type = TransactionType.EXPENSE,
-                            amountCents = sub.amountCents,
-                            currencyCode = sub.currencyCode,
-                            date = dateToMillis(date),
-                            comment = sub.title,
-                            categoryUid = sub.categoryUid,
-                            accountUid = accountUid,
-                            source = TransactionSource.SUBSCRIPTION,
-                            subscriptionUid = sub.uid,
-                        ),
-                    )
-                }
-                subscriptions.upsert(
-                    sub.copy(nextPaymentDate = dateToMillis(sub.nextPaymentAfter(dates.last())), updatedAt = System.currentTimeMillis()),
-                )
-            }
-            charged += dates.size
-        }
-        charged
-    }
-
     companion object {
-        private const val LEGACY_SUBSCRIPTION_CATEGORY = "Naročnine"
-
-        /** Naziv samodejne kategorije za naročnine v jeziku aplikacije. */
-        val SUBSCRIPTION_CATEGORY: String
-            get() = if (L10n.ready) str(R.string.cat_subscriptions) else LEGACY_SUBSCRIPTION_CATEGORY
-
         /** Določen uid transakcije za termin pravila (isti termin = ista transakcija). */
         fun recurringTxUid(ruleUid: String, date: LocalDate): String =
             UUID.nameUUIDFromBytes("recurring:$ruleUid:$date".toByteArray()).toString()
