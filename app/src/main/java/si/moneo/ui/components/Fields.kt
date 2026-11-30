@@ -39,7 +39,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 
-/** Polja v obrazcih (urejevalniki naročnin, dolgov ...): izbira s seznama in datum. */
+/** Polja v obrazcih (urejevalnik ponavljajočih plačil, iskanje ...): izbira s seznama in datum. */
 
 @Composable
 fun <T> DropdownField(

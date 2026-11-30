@@ -19,11 +19,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.moneo.data.db.AppDatabase
 import si.moneo.data.db.entity.AccountEntity
+import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.TransactionType
 import si.moneo.data.repo.FinanceRepository
 
 /**
- * Preveri vse nadgradnje baze (1 -> 8) na pravem SQLite: stara baza s podatki se mora odpreti
+ * Preveri vse nadgradnje baze (1 -> 9) na pravem SQLite: stara baza s podatki se mora odpreti
  * s trenutno aplikacijo (Room ob tem preveri, da se shema ujema z entitetami), podatki pa ostanejo.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -59,11 +60,50 @@ class MigrationTest {
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
     }
 
+    /**
+     * Baza različice 8 (z naročninami): v1 shema + nadgradnje 1 -> 8, nato naročnina, ustavljena
+     * naročnina in transakcija, ki jo je zapisala naročnina.
+     */
+    private fun createVersion8WithSubscriptions() {
+        val config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(8) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    V1_SCHEMA.forEach(db::execSQL)
+                    listOf(
+                        AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4,
+                        AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8,
+                    ).forEach { it.migrate(db) }
+                    db.execSQL(
+                        "INSERT INTO subscriptions (uid, title, amountCents, currencyCode, frequency, `interval`, nextPaymentDate, " +
+                            "billingDay, startDate, endDate, categoryUid, accountUid, remindDaysBefore, url, note, active, " +
+                            "createdAt, updatedAt, deleted) VALUES ('s1', 'Netflix', 1299, 'EUR', 'MONTHLY', 3, 1730419200000, " +
+                            "20, NULL, NULL, NULL, NULL, 3, 'https://netflix.com', 'Družinski paket', 1, 1, 5, 0)",
+                    )
+                    db.execSQL(
+                        "INSERT INTO subscriptions (uid, title, amountCents, currencyCode, frequency, `interval`, nextPaymentDate, " +
+                            "billingDay, startDate, endDate, categoryUid, accountUid, remindDaysBefore, url, note, active, " +
+                            "createdAt, updatedAt, deleted) VALUES ('s2', 'Spotify', 1099, 'EUR', 'MONTHLY', 1, 1730419200000, " +
+                            "1, NULL, NULL, NULL, NULL, NULL, '', '', 0, 1, 1, 0)",
+                    )
+                    db.execSQL(
+                        "INSERT INTO transactions (uid, type, amountCents, currencyCode, date, comment, categoryUid, accountUid, " +
+                            "source, confirmed, recurringRuleUid, createdAt, updatedAt, deleted, subscriptionUid) " +
+                            "VALUES ('t1', 'EXPENSE', 1299, 'EUR', 1727654400000, 'Netflix', NULL, NULL, 'SUBSCRIPTION', 1, NULL, 1, 1, 0, 's1')",
+                    )
+                }
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+        FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
+    }
+
     private fun openCurrent(): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addMigrations(
                 AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4,
                 AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -71,7 +111,7 @@ class MigrationTest {
     @Test fun allMigrationsKeepDataAndMatchSchema() = runBlocking {
         createVersion1()
         val db = openCurrent()
-        // Odpiranje sproži nadgradnje 1 -> 8 in Roomovo preverjanje sheme (vrže napako, če se ne ujema)
+        // Odpiranje sproži nadgradnje 1 -> 9 in Roomovo preverjanje sheme (vrže napako, če se ne ujema)
         db.openHelper.writableDatabase
 
         val tx = db.transactionDao().all().single()
@@ -93,14 +133,51 @@ class MigrationTest {
         val rule = db.recurringRuleDao().all().single()
         assertEquals("Najemnina", rule.title)
         assertNull(rule.billingDay)
+        assertNull(rule.remindDaysBefore)
+        assertEquals("", rule.note)
 
-        // nove tabele obstajajo in delujejo
-        assertTrue(db.subscriptionDao().all().isEmpty())
+        // nove tabele obstajajo in delujejo, naročnin ni več
         assertTrue(db.favoriteDao().all().isEmpty())
         assertTrue(db.debtDao().all().isEmpty())
         assertTrue(db.goalDao().allGoals().isEmpty())
+        assertTrue(!hasTable(db, "subscriptions"))
         db.close()
     }
+
+    @Test fun subscriptionsBecomeRecurringRules() = runBlocking {
+        createVersion8WithSubscriptions()
+        val db = openCurrent()
+        db.openHelper.writableDatabase
+
+        val rules = db.recurringRuleDao().all().associateBy { it.uid }
+        val netflix = rules.getValue("s1")
+        assertEquals("Netflix", netflix.title)
+        assertEquals(TransactionType.EXPENSE, netflix.type)
+        assertEquals(1299L, netflix.amountCents)
+        assertEquals(RecurrenceFrequency.MONTHLY, netflix.frequency)
+        assertEquals(3, netflix.interval)
+        assertEquals(1730419200000L, netflix.nextDueDate)
+        assertEquals(20, netflix.billingDay)
+        assertTrue(netflix.autoAdd)
+        assertTrue(netflix.enabled)
+        assertEquals(3, netflix.remindDaysBefore)
+        assertEquals("Družinski paket\nhttps://netflix.com", netflix.note)
+        assertEquals(5L, netflix.updatedAt)
+
+        val spotify = rules.getValue("s2")
+        assertTrue(!spotify.enabled) // ustavljena naročnina -> izklopljeno pravilo
+        assertNull(spotify.remindDaysBefore)
+        assertEquals("", spotify.note)
+
+        // plačila naročnine pripadajo pravilu
+        assertEquals("s1", db.transactionDao().all().single().recurringRuleUid)
+        assertTrue(!hasTable(db, "subscriptions"))
+        db.close()
+    }
+
+    private fun hasTable(db: AppDatabase, name: String): Boolean =
+        db.openHelper.readableDatabase.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '$name'")
+            .use { it.count > 0 }
 
     @Test fun onlyOneDefaultAccount() = runBlocking {
         val db = openCurrent()

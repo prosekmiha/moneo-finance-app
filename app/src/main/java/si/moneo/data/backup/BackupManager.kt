@@ -2,7 +2,6 @@ package si.moneo.data.backup
 
 import si.moneo.R
 import si.moneo.ui.str
-import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -21,7 +20,6 @@ import si.moneo.data.prefs.AppPrefs
 import si.moneo.data.db.entity.GoalContributionEntity
 import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.RecurringRuleEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.db.entity.SavingsGoalEntity
 import si.moneo.data.db.entity.TransactionEntity
 import si.moneo.data.db.entity.TransactionSource
@@ -34,10 +32,10 @@ import java.time.ZoneId
 
 /**
  * Varnostna kopija vseh podatkov v JSON (vključno z izbrisanimi zapisi - soft delete - da se
- * brisanja pravilno prenesejo), izvoz celotne baze v SQLite in izvoz transakcij v CSV za Excel.
+ * brisanja pravilno prenesejo) in izvoz transakcij v CSV za Excel.
  *
- * Obnovitev (iz JSON ali SQLite) združuje po uid: zmaga zapis z novejšim updatedAt, zato je
- * ponovna obnovitev varna.
+ * Obnovitev (iz JSON ali SQLite izvoza starejših različic) združuje po uid: zmaga zapis z novejšim
+ * updatedAt, zato je ponovna obnovitev varna. Naročnine iz starejših kopij postanejo ponavljajoča pravila.
  */
 class BackupManager(private val context: Context, private val db: AppDatabase) {
 
@@ -57,7 +55,6 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
             .put("recurringRules", JSONArray(db.recurringRuleDao().all().map { it.toJson() }))
             .put("goals", JSONArray(db.goalDao().allGoals().map { it.toJson() }))
             .put("goalContributions", JSONArray(db.goalDao().allContributions().map { it.toJson() }))
-            .put("subscriptions", JSONArray(db.subscriptionDao().all().map { it.toJson() }))
             .put("favorites", JSONArray(db.favoriteDao().all().map { it.toJson() }))
             .put("debts", JSONArray(db.debtDao().all().map { it.toJson() }))
             .put("settings", JSONObject().put("monthlyBudgetCents", AppPrefs(context).monthlyBudgetCents.orNull()))
@@ -107,10 +104,10 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
                     .map { it.copy(attachmentPath = localAttachments[it.uid]) },
             )
             db.transferDao().upsertAll(merge(root.array("transfers") { transferFrom(it) }, db.transferDao().all(), { it.uid }, { it.updatedAt }))
-            db.recurringRuleDao().upsertAll(merge(root.array("recurringRules") { ruleFrom(it) }, db.recurringRuleDao().all(), { it.uid }, { it.updatedAt }))
+            val incomingRules = root.array("recurringRules") { ruleFrom(it) } + root.array("subscriptions") { subscriptionToRule(it) }
+            db.recurringRuleDao().upsertAll(merge(incomingRules, db.recurringRuleDao().all(), { it.uid }, { it.updatedAt }))
             db.goalDao().upsertGoals(merge(root.array("goals") { goalFrom(it) }, db.goalDao().allGoals(), { it.uid }, { it.updatedAt }))
             db.goalDao().upsertContributions(merge(root.array("goalContributions") { contributionFrom(it) }, db.goalDao().allContributions(), { it.uid }, { it.updatedAt }))
-            db.subscriptionDao().upsertAll(merge(root.array("subscriptions") { subscriptionFrom(it) }, db.subscriptionDao().all(), { it.uid }, { it.updatedAt }))
             db.favoriteDao().upsertAll(merge(root.array("favorites") { favoriteFrom(it) }, db.favoriteDao().all(), { it.uid }, { it.updatedAt }))
             db.debtDao().upsertAll(merge(root.array("debts") { debtFrom(it) }, db.debtDao().all(), { it.uid }, { it.updatedAt }))
         }
@@ -132,50 +129,7 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         return name
     }
 
-    // ---------------- SQLite ----------------
-
-    /**
-     * Samostojna SQLite datoteka z vsemi tabelami in indeksi (za DB Browser, Python ...), ki jo zna
-     * [restore] tudi uvoziti. Prebere en posnetek baze v transakciji. Vrne število vrstic.
-     */
-    suspend fun writeSqlite(uri: Uri): Int {
-        val file = File(context.cacheDir, "moneo-export.db")
-        SQLiteDatabase.deleteDatabase(file)
-        var rows = 0
-        try {
-            SQLiteDatabase.openOrCreateDatabase(file, null).use { out ->
-                val src = db.openHelper.writableDatabase
-                db.withTransaction {
-                    out.beginTransaction()
-                    try {
-                        val schema = src.query(
-                            "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL " +
-                                "AND name NOT LIKE 'sqlite_%' AND name != 'android_metadata' ORDER BY type DESC",
-                        ).use { c -> buildList { while (c.moveToNext()) add(Triple(c.getString(0), c.getString(1), c.getString(2))) } }
-                        // najprej tabele (z vrsticami), nato indeksi
-                        schema.forEach { (type, name, sql) ->
-                            out.execSQL(sql)
-                            if (type != "table") return@forEach
-                            src.query("SELECT * FROM `$name`").use { c ->
-                                while (c.moveToNext()) {
-                                    out.insertOrThrow(name, null, c.toContentValues())
-                                    rows++
-                                }
-                            }
-                        }
-                        out.version = src.version
-                        out.setTransactionSuccessful()
-                    } finally {
-                        out.endTransaction()
-                    }
-                }
-            }
-            context.contentResolver.openOutputStream(uri, "wt")!!.use { os -> file.inputStream().use { it.copyTo(os) } }
-        } finally {
-            SQLiteDatabase.deleteDatabase(file)
-        }
-        return rows
-    }
+    // ---------------- SQLite (uvoz izvozov starejših različic) ----------------
 
     /** Prebere SQLite izvoz v enako JSON obliko kot [exportJson], da gre skozi isto združevanje. */
     private fun readSqlite(bytes: ByteArray): JSONObject {
@@ -213,19 +167,6 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         }
     }
 
-    private fun Cursor.toContentValues() = ContentValues(columnCount).also { cv ->
-        for (i in 0 until columnCount) {
-            val col = getColumnName(i)
-            when (getType(i)) {
-                Cursor.FIELD_TYPE_INTEGER -> cv.put(col, getLong(i))
-                Cursor.FIELD_TYPE_FLOAT -> cv.put(col, getDouble(i))
-                Cursor.FIELD_TYPE_STRING -> cv.put(col, getString(i))
-                Cursor.FIELD_TYPE_BLOB -> cv.put(col, getBlob(i))
-                else -> cv.putNull(col)
-            }
-        }
-    }
-
     // ---------------- CSV ----------------
 
     /** Transakcije v CSV s podpičjem in decimalno vejico (slovenski Excel), UTF-8 z BOM za šumnike. */
@@ -249,7 +190,6 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
                     categories[tx.categoryUid]?.title.orEmpty(),
                     accounts[tx.accountUid]?.title.orEmpty(),
                     tx.comment,
-                    tx.tags,
                     tx.source.name.lowercase(),
                     str(if (tx.confirmed) R.string.yes else R.string.no),
                 ).joinToString(";") { csvEscape(it) },
@@ -319,7 +259,9 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         currencyCode = o.optString("currencyCode", "EUR"), date = o.getLong("date"), comment = o.optString("comment"),
         categoryUid = o.optNullableString("categoryUid"), accountUid = o.optNullableString("accountUid"),
         source = runCatching { TransactionSource.valueOf(o.getString("source")) }.getOrDefault(TransactionSource.IMPORT),
-        confirmed = o.bool("confirmed", true), recurringRuleUid = o.optNullableString("recurringRuleUid"),
+        confirmed = o.bool("confirmed", true),
+        // Plačila nekdanjih naročnin pripadajo pravilu z istim uid (glej MIGRATION_8_9)
+        recurringRuleUid = o.optNullableString("recurringRuleUid") ?: o.optNullableString("subscriptionUid"),
         subscriptionUid = o.optNullableString("subscriptionUid"), tags = o.optString("tags"),
         createdAt = o.getLong("createdAt"), updatedAt = o.getLong("updatedAt"), deleted = o.bool("deleted"),
     )
@@ -343,6 +285,7 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         .put("interval", interval).put("nextDueDate", nextDueDate).put("endDate", endDate.orNull())
         .put("billingDay", billingDay.orNull())
         .put("autoAdd", autoAdd).put("enabled", enabled)
+        .put("remindDaysBefore", remindDaysBefore.orNull()).put("note", note)
         .put("createdAt", createdAt).put("updatedAt", updatedAt).put("deleted", deleted)
 
     private fun ruleFrom(o: JSONObject) = RecurringRuleEntity(
@@ -352,27 +295,28 @@ class BackupManager(private val context: Context, private val db: AppDatabase) {
         interval = o.optInt("interval", 1), nextDueDate = o.getLong("nextDueDate"), endDate = o.optNullableLong("endDate"),
         billingDay = o.optNullableInt("billingDay"),
         autoAdd = o.bool("autoAdd"), enabled = o.bool("enabled", true),
+        remindDaysBefore = o.optNullableInt("remindDaysBefore"), note = o.optString("note"),
         createdAt = o.getLong("createdAt"), updatedAt = o.getLong("updatedAt"), deleted = o.bool("deleted"),
     )
 
-    private fun SubscriptionEntity.toJson() = JSONObject()
-        .put("uid", uid).put("title", title).put("amountCents", amountCents).put("currencyCode", currencyCode)
-        .put("frequency", frequency.name).put("interval", interval).put("nextPaymentDate", nextPaymentDate)
-        .put("billingDay", billingDay).put("startDate", startDate.orNull()).put("endDate", endDate.orNull())
-        .put("categoryUid", categoryUid.orNull()).put("accountUid", accountUid.orNull())
-        .put("remindDaysBefore", remindDaysBefore.orNull()).put("url", url).put("note", note).put("active", active)
-        .put("createdAt", createdAt).put("updatedAt", updatedAt).put("deleted", deleted)
-
-    private fun subscriptionFrom(o: JSONObject) = SubscriptionEntity(
-        uid = o.getString("uid"), title = o.getString("title"), amountCents = o.getLong("amountCents"),
-        currencyCode = o.optString("currencyCode", "EUR"), frequency = RecurrenceFrequency.valueOf(o.getString("frequency")),
-        interval = o.optInt("interval", 1), nextPaymentDate = o.getLong("nextPaymentDate"), billingDay = o.optInt("billingDay", 1),
-        startDate = o.optNullableLong("startDate"), endDate = o.optNullableLong("endDate"),
-        categoryUid = o.optNullableString("categoryUid"), accountUid = o.optNullableString("accountUid"),
-        remindDaysBefore = o.optNullableInt("remindDaysBefore"), url = o.optString("url"), note = o.optString("note"),
-        active = o.bool("active", true),
-        createdAt = o.getLong("createdAt"), updatedAt = o.getLong("updatedAt"), deleted = o.bool("deleted"),
-    )
+    /** Naročnina iz starejše kopije -> ponavljajoče pravilo (enako kot MIGRATION_8_9). */
+    private fun subscriptionToRule(o: JSONObject): RecurringRuleEntity {
+        val nextPayment = o.getLong("nextPaymentDate")
+        val endDate = o.optNullableLong("endDate")
+        val url = o.optString("url")
+        val note = o.optString("note")
+        return RecurringRuleEntity(
+            uid = o.getString("uid"), title = o.getString("title"), type = TransactionType.EXPENSE,
+            amountCents = o.getLong("amountCents"), categoryUid = o.optNullableString("categoryUid"),
+            accountUid = o.optNullableString("accountUid"), frequency = RecurrenceFrequency.valueOf(o.getString("frequency")),
+            interval = o.optInt("interval", 1), nextDueDate = nextPayment, billingDay = o.optInt("billingDay", 1),
+            endDate = endDate, autoAdd = true,
+            enabled = o.bool("active", true) && (endDate == null || nextPayment <= endDate),
+            remindDaysBefore = o.optNullableInt("remindDaysBefore"),
+            note = listOf(note, url).filter { it.isNotBlank() }.joinToString("\n"),
+            createdAt = o.getLong("createdAt"), updatedAt = o.getLong("updatedAt"), deleted = o.bool("deleted"),
+        )
+    }
 
     private fun FavoriteEntity.toJson() = JSONObject()
         .put("uid", uid).put("title", title).put("type", type.name).put("amountCents", amountCents)

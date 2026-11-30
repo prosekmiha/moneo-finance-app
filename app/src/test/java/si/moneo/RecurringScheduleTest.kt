@@ -6,9 +6,9 @@ import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.TransactionType
 import si.moneo.data.repo.FinanceRepository
-import si.moneo.domain.subscriptions.effectiveBillingDay
-import si.moneo.domain.subscriptions.nextAfter
-import si.moneo.domain.subscriptions.occurrencesUntil
+import si.moneo.domain.recurring.effectiveBillingDay
+import si.moneo.domain.recurring.nextAfter
+import si.moneo.domain.recurring.occurrencesUntil
 import java.time.LocalDate
 import java.time.ZoneId
 

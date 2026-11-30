@@ -14,6 +14,7 @@ import java.util.UUID
 
 enum class TransactionType { EXPENSE, INCOME }
 
+/** OCR in SUBSCRIPTION ostaneta samo za stare zapise (skeniranje računov in naročnine sta odstranjena). */
 enum class TransactionSource { MANUAL, VOICE, NOTIFICATION, OCR, RECURRING, IMPORT, SUBSCRIPTION }
 
 enum class RecurrenceFrequency { DAILY, WEEKLY, MONTHLY, YEARLY }
@@ -76,9 +77,9 @@ data class TransactionEntity(
     val confirmed: Boolean = true,
     /** uid ponavljajočega pravila, ki je ustvarilo transakcijo (če obstaja). */
     val recurringRuleUid: String? = null,
-    /** uid naročnine, ki je ustvarila transakcijo (če obstaja). */
+    /** uid nekdanje naročnine (samo stari zapisi; naročnine so od v9 ponavljajoča pravila z istim uid). */
     val subscriptionUid: String? = null,
-    /** Oznake, ločene z vejico (npr. "Dopust Hrvaška 2026"); prečkajo kategorije. */
+    /** Oznake, ločene z vejico - samo stari zapisi (oznake so odstranjene), ohranijo se v varnostni kopiji. */
     val tags: String = "",
     /** Pot do priložene slike (npr. fotografija računa) v notranjem pomnilniku aplikacije. */
     val attachmentPath: String? = null,
@@ -121,41 +122,9 @@ data class RecurringRuleEntity(
     /** true = zapiše kot potrjeno, false = zapiše kot nepotrjeno (potrdi uporabnik) + opomnik. */
     val autoAdd: Boolean = false,
     val enabled: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
-    val deleted: Boolean = false,
-)
-
-/**
- * Naročnina (Netflix, Spotify, telefon ...). Na dan plačila se samodejno zapiše kot odhodek
- * (glej FinanceRepository.chargeDueSubscriptions), nato se [nextPaymentDate] premakne naprej.
- */
-@Entity(tableName = "subscriptions")
-data class SubscriptionEntity(
-    @PrimaryKey val uid: String = UUID.randomUUID().toString(),
-    val title: String,
-    val amountCents: Long,
-    val currencyCode: String = "EUR",
-    /** Obračunsko obdobje: npr. MONTHLY z intervalom 3 = četrtletno. */
-    val frequency: RecurrenceFrequency = RecurrenceFrequency.MONTHLY,
-    val interval: Int = 1,
-    /** Datum naslednjega plačila (epoch millis lokalnega datuma ob polnoči). */
-    val nextPaymentDate: Long,
-    /** Dan v mesecu, na katerega se plačuje (ohrani 31., ko ima vmesni mesec manj dni). */
-    val billingDay: Int,
-    /** Začetek naročnine (samo informativno). */
-    val startDate: Long? = null,
-    /** Po tem datumu se ne zaračunava več (odpovedana naročnina). */
-    val endDate: Long? = null,
-    val categoryUid: String? = null,
-    val accountUid: String? = null,
     /** Opomnik N dni pred plačilom (0 = na dan plačila, null = brez opomnika). */
     val remindDaysBefore: Int? = null,
-    /** Spletna stran za upravljanje/odpoved naročnine. */
-    val url: String = "",
-    val note: String = "",
-    /** false = začasno ustavljena (se ne zaračunava). */
-    val active: Boolean = true,
+    @ColumnInfo(defaultValue = "") val note: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val deleted: Boolean = false,
@@ -179,7 +148,7 @@ data class FavoriteEntity(
     val deleted: Boolean = false,
 )
 
-/** Dolg ali posojilo med uporabnikom in drugo osebo (ne vpliva na stanje računov). */
+/** Dolg ali posojilo (funkcija je odstranjena; tabela ostane, da se stari podatki ohranijo v varnostni kopiji). */
 @Entity(tableName = "debts")
 data class DebtEntity(
     @PrimaryKey val uid: String = UUID.randomUUID().toString(),

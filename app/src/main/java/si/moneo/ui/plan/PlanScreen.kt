@@ -22,10 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Autorenew
-import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Savings
-import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,10 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import si.moneo.data.db.entity.DebtDirection
 import si.moneo.data.db.entity.TransactionType
-import si.moneo.domain.subscriptions.hasEnded
-import si.moneo.domain.subscriptions.monthlyCents
 import si.moneo.ui.MainViewModel
 import si.moneo.ui.components.IconBadge
 import si.moneo.ui.components.SlimProgress
@@ -58,30 +53,26 @@ import java.time.LocalDate
 import kotlin.math.roundToInt
 
 /**
- * Zavihek "Načrt": vse, kar se tiče prihodnjega denarja - cilji varčevanja, naročnine,
- * ponavljajoča plačila, dolgovi in proračuni. Vsaka kartica pokaže glavno številko in odpre podroben zaslon.
+ * Zavihek "Načrt": vse, kar se tiče prihodnjega denarja - cilji varčevanja,
+ * ponavljajoča plačila in proračuni. Vsaka kartica pokaže glavno številko in odpre podroben zaslon.
  */
 @Composable
 fun PlanScreen(
     vm: MainViewModel,
     onOpenGoals: () -> Unit,
     onNewGoal: () -> Unit,
-    onOpenSubscriptions: () -> Unit,
     onOpenRecurring: () -> Unit,
-    onOpenDebts: () -> Unit,
     onOpenBudgets: () -> Unit,
     contentPadding: PaddingValues,
 ) {
     val goals by vm.goals.collectAsStateWithLifecycle()
-    val subscriptions by vm.subscriptions.collectAsStateWithLifecycle()
     val rules by vm.activeRules.collectAsStateWithLifecycle()
-    val debts by vm.debts.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val overallBudget by vm.overallBudget.collectAsStateWithLifecycle()
     val hidden by vm.hideBalance.collectAsStateWithLifecycle()
     val colors = Finance.colors
     val today = LocalDate.now()
-    val outlook = remember(subscriptions, rules) { monthOutlook(subscriptions, rules, today) }
+    val outlook = remember(rules) { monthOutlook(rules, today) }
     fun money(cents: Long) = if (hidden) "•••• €" else formatCents(cents)
 
     val stagger = rememberStagger()
@@ -103,23 +94,13 @@ fun PlanScreen(
 
         // Povzetek: kaj se bo do konca meseca še samodejno zapisalo
         staggerItem(stagger) {
-            val owedToMe = debts.filter { !it.settled && it.direction == DebtDirection.LENT }.sumOf { it.remainingCents }
-            val iOwe = debts.filter { !it.settled && it.direction == DebtDirection.BORROWED }.sumOf { it.remainingCents }
             SoftCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(Radius.xl), contentPadding = PaddingValues(20.dp)) {
                 Text(stringResource(R.string.plan_outgoing), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(money(outlook.outgoingCents), style = MaterialTheme.typography.displaySmall)
-                Text(
-                    stringResource(R.string.plan_outgoing_detail, money(outlook.subscriptionsCents), money(outlook.recurringExpenseCents)),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (outlook.recurringIncomeCents > 0 || owedToMe > 0 || iOwe > 0) {
+                Text(money(outlook.recurringExpenseCents), style = MaterialTheme.typography.displaySmall)
+                if (outlook.recurringIncomeCents > 0) {
                     Spacer(Modifier.height(Spacing.md))
                     Row {
-                        if (outlook.recurringIncomeCents > 0) {
-                            Stat(stringResource(R.string.still_coming_in), money(outlook.recurringIncomeCents), colors.income, Modifier.weight(1f))
-                        }
-                        if (owedToMe > 0) Stat(stringResource(R.string.owed_to_you), money(owedToMe), colors.income, Modifier.weight(1f))
-                        if (iOwe > 0) Stat(stringResource(R.string.you_owe), money(iOwe), colors.expense, Modifier.weight(1f))
+                        Stat(stringResource(R.string.still_coming_in), money(outlook.recurringIncomeCents), colors.income, Modifier.weight(1f))
                     }
                 }
             }
@@ -146,21 +127,6 @@ fun PlanScreen(
             )
         }
 
-        // Naročnine
-        staggerItem(stagger) {
-            val running = subscriptions.filter { it.active && !it.hasEnded }
-            val next = running.minByOrNull { it.nextPaymentDate }
-            PlanCard(
-                Icons.Rounded.Subscriptions, colors.expense, stringResource(R.string.subscriptions),
-                value = if (running.isEmpty()) stringResource(R.string.no_subscriptions_short) else stringResource(R.string.per_month_amount, money(running.sumOf { it.monthlyCents })),
-                detail = when {
-                    next != null -> stringResource(R.string.subs_next, running.size, next.title, relativeDayLabel(millisToLocalDate(next.nextPaymentDate)))
-                    else -> stringResource(R.string.subs_plan_hint)
-                },
-                onClick = onOpenSubscriptions,
-            )
-        }
-
         // Ponavljajoča plačila
         staggerItem(stagger) {
             val active = rules.filter { it.enabled }
@@ -177,27 +143,6 @@ fun PlanScreen(
                     else -> stringResource(R.string.recurring_plan_hint)
                 },
                 onClick = onOpenRecurring,
-            )
-        }
-
-        // Dolgovi
-        staggerItem(stagger) {
-            val open = debts.filter { !it.settled }
-            val overdue = open.count { d -> d.dueDate?.let { millisToLocalDate(it).isBefore(today) } == true }
-            PlanCard(
-                Icons.Rounded.Handshake, colors.warning, stringResource(R.string.debts),
-                value = if (open.isEmpty()) stringResource(R.string.no_open_debts) else stringResource(R.string.open_count, open.size),
-                detail = when {
-                    open.isEmpty() -> stringResource(R.string.debts_plan_hint)
-                    overdue > 0 -> stringResource(R.string.debts_overdue_check, pluralStringResource(R.plurals.overdue_count, overdue, overdue))
-                    else -> stringResource(
-                        R.string.debts_plan_summary,
-                        money(open.filter { it.direction == DebtDirection.LENT }.sumOf { it.remainingCents }),
-                        money(open.filter { it.direction == DebtDirection.BORROWED }.sumOf { it.remainingCents }),
-                    )
-                },
-                detailColor = if (overdue > 0) colors.expense else null,
-                onClick = onOpenDebts,
             )
         }
 
@@ -246,7 +191,6 @@ private fun PlanCard(
     onClick: () -> Unit,
     progress: Float? = null,
     progressColor: Color? = null,
-    detailColor: Color? = null,
 ) {
     SoftCard(Modifier.fillMaxWidth(), onClick = onClick, contentPadding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -257,7 +201,7 @@ private fun PlanCard(
                 Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     detail, style = MaterialTheme.typography.bodySmall,
-                    color = detailColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }

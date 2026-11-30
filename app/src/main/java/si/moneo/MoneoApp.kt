@@ -17,10 +17,8 @@ import si.moneo.ui.L10n
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import si.moneo.feature.backup.BackupWorker
-import si.moneo.feature.debts.DebtReminderWorker
 import si.moneo.feature.recurring.RecurringWorker
 import si.moneo.feature.reminder.DailyReminderWorker
-import si.moneo.feature.subscriptions.SubscriptionWorker
 import si.moneo.feature.summary.MonthlySummaryWorker
 import si.moneo.feature.widget.FavoritesWidgetProvider
 import si.moneo.feature.widget.QuickAddWidgetProvider
@@ -57,8 +55,6 @@ class MoneoApp : Application() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             seedDefaultsIfEmpty(container.database)
-            // Zapadle naročnine zapiši takoj ob zagonu (dnevni worker lahko teče šele čez nekaj ur)
-            container.repository.chargeDueSubscriptions()
             // Zapadla ponavljajoča pravila takoj ob zagonu (dnevni worker lahko teče šele čez nekaj ur)
             RecurringWorker.processAndNotify(this@MoneoApp)
             container.repository.applyAutoSavings()
@@ -83,12 +79,9 @@ class MoneoApp : Application() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_DETECTED, getString(R.string.channel_imported), NotificationManager.IMPORTANCE_DEFAULT)
         )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_SUBSCRIPTIONS, getString(R.string.channel_subscriptions), NotificationManager.IMPORTANCE_DEFAULT)
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_DEBTS, getString(R.string.channel_debts), NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        // Naročnine in dolgovi so odstranjeni - njuna stara kanala pobrišemo iz sistemskih nastavitev
+        manager.deleteNotificationChannel("subscriptions")
+        manager.deleteNotificationChannel("debts")
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_REMINDERS, getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_DEFAULT)
         )
@@ -100,20 +93,13 @@ class MoneoApp : Application() {
     private fun scheduleWorkers() {
         val wm = WorkManager.getInstance(this)
         DailyReminderWorker.schedule(this, container.prefs, androidx.work.ExistingWorkPolicy.KEEP)
+        // Opravila odstranjenih funkcij (naročnine so zdaj ponavljajoča pravila, dolgovi so odstranjeni)
+        wm.cancelUniqueWork("subscriptions_daily")
+        wm.cancelUniqueWork("debt_reminders_daily")
         wm.enqueueUniquePeriodicWork(
             RecurringWorker.WORK_NAME,
             ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<RecurringWorker>(1, TimeUnit.DAYS).build(),
-        )
-        wm.enqueueUniquePeriodicWork(
-            SubscriptionWorker.WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<SubscriptionWorker>(1, TimeUnit.DAYS).build(),
-        )
-        wm.enqueueUniquePeriodicWork(
-            DebtReminderWorker.WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<DebtReminderWorker>(1, TimeUnit.DAYS).build(),
         )
         wm.enqueueUniquePeriodicWork(
             MonthlySummaryWorker.WORK_NAME,
@@ -131,8 +117,6 @@ class MoneoApp : Application() {
         const val CHANNEL_RECURRING = "recurring"
         const val CHANNEL_DETECTED = "detected"
         const val CHANNEL_SUMMARY = "summary"
-        const val CHANNEL_SUBSCRIPTIONS = "subscriptions"
-        const val CHANNEL_DEBTS = "debts"
         const val CHANNEL_REMINDERS = "reminders"
     }
 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.rounded.Celebration
-import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,7 +98,6 @@ fun StatsScreen(
     vm: MainViewModel,
     onOpenCategory: (String) -> Unit,
     onOpenYearReview: () -> Unit,
-    onOpenTags: () -> Unit,
     contentPadding: PaddingValues,
 ) {
     val state by vm.stats.collectAsStateWithLifecycle()
@@ -166,12 +164,9 @@ fun StatsScreen(
                 }
             }
         }
-        // Pregledi: leto v številkah in poraba po oznakah
+        // Pregled: leto v številkah
         staggerItem(stagger) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                ReportButton(Icons.Rounded.Celebration, stringResource(R.string.year_review), onOpenYearReview, Modifier.weight(1f))
-                ReportButton(Icons.AutoMirrored.Rounded.Label, stringResource(R.string.by_tags), onOpenTags, Modifier.weight(1f))
-            }
+            ReportButton(Icons.Rounded.Celebration, stringResource(R.string.year_review), onOpenYearReview, Modifier.fillMaxWidth())
         }
         if (accounts.size > 1) {
             staggerItem(stagger) {

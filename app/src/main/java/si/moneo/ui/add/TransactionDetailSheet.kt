@@ -18,7 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.Notes
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Autorenew
@@ -61,13 +60,12 @@ import si.moneo.ui.theme.Spacing
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Pregled transakcije pred urejanjem: vse podrobnosti, slika računa in hitra dejanja. */
+/** Pregled transakcije pred urejanjem: vse podrobnosti, priložena slika (starejši vnosi) in hitra dejanja. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionDetailSheet(
     tx: TransactionUi,
     ruleTitle: String?,
-    subscriptionTitle: String?,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
     onRepeat: () -> Unit,
@@ -108,10 +106,8 @@ fun TransactionDetailSheet(
                 DetailRow(Icons.Rounded.Category, stringResource(R.string.category), tx.categoryTitle ?: stringResource(R.string.no_category))
                 DetailRow(Icons.Rounded.AccountBalanceWallet, stringResource(R.string.account), tx.accountTitle ?: stringResource(if (tx.accountUid == null) R.string.default_account else R.string.deleted_account))
                 if (tx.comment.isNotBlank()) DetailRow(Icons.AutoMirrored.Rounded.Notes, stringResource(R.string.note), tx.comment)
-                if (tx.tags.isNotEmpty()) DetailRow(Icons.AutoMirrored.Rounded.Label, stringResource(R.string.tags), tx.tags.joinToString(", ") { "#$it" })
                 DetailRow(Icons.Rounded.Source, stringResource(R.string.source), sourceLabel(tx.source)?.replaceFirstChar { it.uppercase() } ?: stringResource(R.string.manual_entry))
                 if (ruleTitle != null) DetailRow(Icons.Rounded.Autorenew, stringResource(R.string.recurrence), stringResource(R.string.rule_named, ruleTitle))
-                if (subscriptionTitle != null) DetailRow(Icons.Rounded.Autorenew, stringResource(R.string.subscription), subscriptionTitle)
             }
 
             tx.attachmentPath?.let { path ->

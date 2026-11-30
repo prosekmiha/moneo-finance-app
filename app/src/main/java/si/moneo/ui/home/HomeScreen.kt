@@ -36,7 +36,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.coroutines.launch
 import si.moneo.data.db.entity.FavoriteEntity
 import si.moneo.data.db.entity.defaultAccount
-import si.moneo.ui.UpcomingKind
 import si.moneo.ui.components.LocalSnackbar
 import si.moneo.ui.favorites.FavoriteEditTarget
 import si.moneo.ui.favorites.FavoriteEditorSheet
@@ -161,10 +160,7 @@ fun HomeScreen(
     onNewGoal: () -> Unit,
     onOpenCategory: (String) -> Unit,
     onOpenCategories: () -> Unit,
-    onOpenSubscriptions: () -> Unit,
-    onOpenDebts: () -> Unit,
     onOpenRecurring: () -> Unit,
-    onOpenYearReview: (Int) -> Unit,
     contentPadding: PaddingValues,
 ) {
     val state by vm.home.collectAsStateWithLifecycle()
@@ -282,20 +278,9 @@ fun HomeScreen(
                     staggerItem(stagger, key = "upcoming") {
                         UpcomingCard(
                             upcoming, categories, hidden,
-                            onOpen = { p ->
-                                when (p.kind) {
-                                    UpcomingKind.SUBSCRIPTION -> onOpenSubscriptions()
-                                    UpcomingKind.DEBT_I_OWE, UpcomingKind.DEBT_OWED_TO_ME -> onOpenDebts()
-                                    UpcomingKind.RECURRING -> onOpenRecurring()
-                                }
-                            },
+                            onOpen = onOpenRecurring,
                             modifier = Modifier.padding(start = Spacing.screen, end = Spacing.screen, top = Spacing.lg),
                         )
-                    }
-                }
-                HomeSection.YEAR_REVIEW -> yearReviewPromoYear()?.let { year ->
-                    staggerItem(stagger, key = "year-review") {
-                        YearReviewPromo(year, onClick = { onOpenYearReview(year) }, Modifier.padding(start = Spacing.screen, end = Spacing.screen, top = Spacing.lg))
                     }
                 }
                 HomeSection.GOALS -> staggerItem(stagger, key = "goals") {

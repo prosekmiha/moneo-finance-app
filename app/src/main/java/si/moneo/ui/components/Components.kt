@@ -262,7 +262,6 @@ fun TransactionItem(
                 if (tx.comment.isNotBlank() && tx.categoryTitle != null) add(tx.comment)
                 if (tx.comment.isBlank() || tx.categoryTitle == null) tx.accountTitle?.let { add(it) }
                 sourceLabel(tx.source)?.let { add(it) }
-                tx.tags.forEach { add("#$it") }
             }.joinToString(" · ")
             if (subtitle.isNotEmpty()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

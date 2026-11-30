@@ -2,107 +2,40 @@ package si.moneo.ui
 
 import si.moneo.R
 import si.moneo.data.db.entity.CategoryEntity
-import si.moneo.data.db.entity.DebtDirection
-import si.moneo.data.db.entity.DebtEntity
 import si.moneo.data.db.entity.RecurringRuleEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.db.entity.TransactionSource
 import si.moneo.data.db.entity.TransactionType
-import si.moneo.domain.subscriptions.hasEnded
-import si.moneo.domain.subscriptions.occurrencesUntil
-import si.moneo.domain.subscriptions.paymentsUntil
+import si.moneo.domain.recurring.occurrencesUntil
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
-// ---------- Oznake ----------
-
-/** "Dopust, hrana ,dopust" -> [Dopust, hrana] (brez praznih in podvojenih, ne glede na velike črke). */
-fun parseTags(raw: String): List<String> =
-    raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
-
-fun joinTags(tags: List<String>): String = tags.joinToString(", ")
-
-data class TagSummary(
-    val tag: String,
-    val count: Int,
-    val expenseCents: Long,
-    val incomeCents: Long,
-    val first: LocalDate,
-    val last: LocalDate,
-)
-
-/** Vse oznake z vsotami, najnovejše najprej. */
-fun tagSummaries(txs: List<TransactionUi>): List<TagSummary> =
-    txs.flatMap { tx -> tx.tags.map { it to tx } }
-        .groupBy({ it.first.lowercase() }, { it })
-        .map { (_, pairs) ->
-            val list = pairs.map { it.second }
-            val confirmed = list.filter { it.confirmed }
-            TagSummary(
-                tag = pairs.first().first,
-                count = list.size,
-                expenseCents = confirmed.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amountCents },
-                incomeCents = confirmed.filter { it.type == TransactionType.INCOME }.sumOf { it.amountCents },
-                first = list.minOf { it.date },
-                last = list.maxOf { it.date },
-            )
-        }
-        .sortedByDescending { it.last }
-
-data class TagDetailState(
-    val tag: String = "",
-    val summary: TagSummary? = null,
-    val transactions: List<TransactionUi> = emptyList(),
-    val byCategory: List<CategorySpend> = emptyList(),
-)
-
 // ---------- Prihajajoča plačila ----------
-
-enum class UpcomingKind { SUBSCRIPTION, RECURRING, DEBT_I_OWE, DEBT_OWED_TO_ME }
 
 data class UpcomingPayment(
     val title: String,
     val amountCents: Long,
     val date: LocalDate,
-    val kind: UpcomingKind,
     val type: TransactionType,
     val categoryUid: String? = null,
 )
 
-/** Naročnine, ponavljajoča pravila in roki dolgov v naslednjih [days] dneh (vključno z danes). */
+/** Ponavljajoča plačila v naslednjih [days] dneh (vključno z danes). */
 fun upcomingPayments(
-    subscriptions: List<SubscriptionEntity>,
     rules: List<RecurringRuleEntity>,
-    debts: List<DebtEntity>,
     today: LocalDate,
     days: Long = 7,
 ): List<UpcomingPayment> {
     val until = today.plusDays(days)
-    fun inWindow(d: LocalDate) = !d.isBefore(today) && !d.isAfter(until)
-    val out = mutableListOf<UpcomingPayment>()
-    subscriptions.filter { it.active && !it.hasEnded }.forEach { s ->
-        val d = millisToLocalDate(s.nextPaymentDate)
-        if (inWindow(d)) out += UpcomingPayment(s.title, s.amountCents, d, UpcomingKind.SUBSCRIPTION, TransactionType.EXPENSE, s.categoryUid)
-    }
-    rules.filter { it.enabled && !it.deleted }.forEach { r ->
-        val d = millisToLocalDate(r.nextDueDate)
-        if (inWindow(d)) out += UpcomingPayment(r.title, r.amountCents, d, UpcomingKind.RECURRING, r.type, r.categoryUid)
-    }
-    debts.filter { !it.settled && it.dueDate != null }.forEach { debt ->
-        val d = millisToLocalDate(debt.dueDate!!)
-        // Zapadle dolgove pokaži tudi, ko je rok že mimo (še niso vrnjeni)
-        if (!d.isAfter(until)) {
-            val owe = debt.direction == DebtDirection.BORROWED
-            out += UpcomingPayment(
-                debt.person, debt.remainingCents, d,
-                if (owe) UpcomingKind.DEBT_I_OWE else UpcomingKind.DEBT_OWED_TO_ME,
-                if (owe) TransactionType.EXPENSE else TransactionType.INCOME,
-            )
+    return rules.filter { it.enabled && !it.deleted }
+        .filter { it.endDate == null || it.nextDueDate <= it.endDate }
+        .mapNotNull { r ->
+            val d = millisToLocalDate(r.nextDueDate)
+            if (d.isBefore(today) || d.isAfter(until)) null
+            else UpcomingPayment(r.title, r.amountCents, d, r.type, r.categoryUid)
         }
-    }
-    return out.sortedBy { it.date }
+        .sortedBy { it.date }
 }
 
 /** "danes", "jutri", "čez 3 dni", "zamuja 2 dni" ... */
@@ -121,20 +54,15 @@ fun relativeDayLabel(d: LocalDate, today: LocalDate = LocalDate.now()): String {
 
 /** Kar se bo do konca meseca še zapisalo samodejno (od danes naprej, vključno z danes). */
 data class MonthOutlook(
-    val subscriptionsCents: Long,
     val recurringExpenseCents: Long,
     val recurringIncomeCents: Long,
-) {
-    val outgoingCents: Long get() = subscriptionsCents + recurringExpenseCents
-}
+)
 
-fun monthOutlook(subscriptions: List<SubscriptionEntity>, rules: List<RecurringRuleEntity>, today: LocalDate): MonthOutlook {
+fun monthOutlook(rules: List<RecurringRuleEntity>, today: LocalDate): MonthOutlook {
     val monthEnd = YearMonth.from(today).atEndOfMonth()
-    val subs = subscriptions.filter { it.active && !it.deleted && !it.hasEnded }
-        .sumOf { s -> s.paymentsUntil(monthEnd).count { !it.isBefore(today) } * s.amountCents }
     fun rulesSum(type: TransactionType) = rules.filter { it.enabled && !it.deleted && it.type == type }
         .sumOf { r -> r.occurrencesUntil(monthEnd).count { !it.isBefore(today) } * r.amountCents }
-    return MonthOutlook(subs, rulesSum(TransactionType.EXPENSE), rulesSum(TransactionType.INCOME))
+    return MonthOutlook(rulesSum(TransactionType.EXPENSE), rulesSum(TransactionType.INCOME))
 }
 
 // ---------- Skupni mesečni proračun ----------
@@ -170,11 +98,11 @@ data class YearReview(
     val mostExpensiveMonth: MonthTotal? = null,
     val cheapestMonth: MonthTotal? = null,
     val biggestExpense: TransactionUi? = null,
-    val subscriptionsCents: Long = 0,
+    /** Stroški iz ponavljajočih plačil (vključno z nekdanjimi naročninami). */
+    val recurringCents: Long = 0,
     val averagePerDayCents: Long = 0,
     /** Sprememba stroškov glede na prejšnje leto v %, null = ni podatkov. */
     val expenseDeltaPct: Int? = null,
-    val topTag: TagSummary? = null,
     val availableYears: List<Int> = emptyList(),
 ) {
     val netCents: Long get() = incomeCents - expenseCents
@@ -220,11 +148,12 @@ fun buildYearReview(all: List<TransactionUi>, categories: List<CategoryEntity>, 
         mostExpensiveMonth = withSpending.maxByOrNull { it.expenseCents },
         cheapestMonth = withSpending.takeIf { it.size >= 2 }?.minByOrNull { it.expenseCents },
         biggestExpense = expenses.maxByOrNull { it.amountCents },
-        subscriptionsCents = expenses.filter { it.subscriptionUid != null || it.source == TransactionSource.SUBSCRIPTION }
-            .sumOf { it.amountCents },
+        recurringCents = expenses.filter {
+            it.recurringRuleUid != null || it.subscriptionUid != null ||
+                it.source == TransactionSource.SUBSCRIPTION || it.source == TransactionSource.RECURRING
+        }.sumOf { it.amountCents },
         averagePerDayCents = expenseTotal / days.coerceAtLeast(1),
         expenseDeltaPct = percentDelta(expenseTotal, previousExpense),
-        topTag = tagSummaries(txs).maxByOrNull { it.expenseCents }?.takeIf { it.expenseCents > 0 },
         availableYears = years,
     )
 }

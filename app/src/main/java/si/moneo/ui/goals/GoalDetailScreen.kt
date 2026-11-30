@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.rounded.Upload
@@ -37,7 +36,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -78,7 +76,6 @@ import java.util.Locale
 @Composable
 fun GoalDetailScreen(vm: MainViewModel, goalUid: String, onBack: () -> Unit, onEdit: () -> Unit) {
     val goals by vm.goals.collectAsStateWithLifecycle()
-    val roundUpGoal by vm.roundUpGoalUid.collectAsStateWithLifecycle()
     val g = goals.firstOrNull { it.goal.uid == goalUid }
     var amountMode by remember { mutableStateOf<Boolean?>(null) } // true = vplačilo, false = dvig
 
@@ -107,12 +104,6 @@ fun GoalDetailScreen(vm: MainViewModel, goalUid: String, onBack: () -> Unit, onE
                         PillButton(stringResource(R.string.withdraw), Icons.Rounded.Upload, { amountMode = false }, Modifier.weight(1f), enabled = g.savedCents > 0)
                     }
                     Spacer(Modifier.height(Spacing.lg))
-                    RoundUpToggle(
-                        enabled = roundUpGoal == goalUid,
-                        otherGoal = goals.firstOrNull { it.goal.uid == roundUpGoal && roundUpGoal != goalUid }?.goal?.title,
-                        onChange = { vm.setRoundUpGoal(if (it) goalUid else null) },
-                    )
-                    Spacer(Modifier.height(Spacing.sm))
                     GoalFacts(g.goal.deadline, g.projectedDate, g.goal.targetCents - g.savedCents)
                     Spacer(Modifier.height(Spacing.xl))
                 }
@@ -188,30 +179,6 @@ private fun GoalFacts(deadline: Long?, projected: LocalDate?, remainingCents: Lo
             if (projected != null) {
                 Fact(Icons.AutoMirrored.Rounded.TrendingFlat, stringResource(R.string.projected_on, projected.fmtDate()), stringResource(R.string.projected_hint))
             }
-        }
-    }
-}
-
-/** Zaokroževanje stroškov navzgor na cel evro - razlika gre v ta cilj. */
-@Composable
-private fun RoundUpToggle(enabled: Boolean, otherGoal: String?, onChange: (Boolean) -> Unit) {
-    Surface(shape = RoundedCornerShape(Radius.lg), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(Icons.Rounded.Savings, Finance.colors.income, size = 36.dp)
-            Spacer(Modifier.width(Spacing.md))
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.roundup_title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    when {
-                        enabled -> stringResource(R.string.roundup_on)
-                        otherGoal != null -> stringResource(R.string.roundup_other, otherGoal)
-                        else -> stringResource(R.string.roundup_off)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = enabled, onCheckedChange = onChange)
         }
     }
 }

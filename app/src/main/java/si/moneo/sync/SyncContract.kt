@@ -2,10 +2,8 @@ package si.moneo.sync
 
 import si.moneo.data.db.entity.AccountEntity
 import si.moneo.data.db.entity.CategoryEntity
-import si.moneo.data.db.entity.DebtEntity
 import si.moneo.data.db.entity.FavoriteEntity
 import si.moneo.data.db.entity.RecurringRuleEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.db.entity.TransactionEntity
 import si.moneo.data.db.entity.TransferEntity
 
@@ -36,9 +34,7 @@ interface SyncContract {
         val transactions: List<TransactionEntity>,
         val transfers: List<TransferEntity>,
         val recurringRules: List<RecurringRuleEntity>,
-        val subscriptions: List<SubscriptionEntity>,
         val favorites: List<FavoriteEntity>,
-        val debts: List<DebtEntity>,
     )
 
     /** Potisne lokalne spremembe od [sinceMillis] naprej. Vrne nov "high watermark". */

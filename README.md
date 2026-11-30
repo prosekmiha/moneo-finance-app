@@ -16,8 +16,7 @@ Android aplikacija za beleženje osebnih financ (Kotlin + Jetpack Compose + Room
 | Widget na domačem zaslonu | `feature/widget/` | Glasovni vnos / hiter strošek / hiter prihodek |
 | Quick Settings tile | `feature/quickadd/` | Deluje tudi z zaklenjenega zaslona (po odklepu) |
 | Branje bančnih obvestil | `feature/notifications/` | Ustvari nepotrjene transakcije; vzorce prilagodi svoji banki |
-| OCR računov | `feature/ocr/` | ML Kit, najde skupni znesek |
-| Ponavljajoče transakcije | `feature/recurring/` | Dnevni WorkManager; avtomatski zapis ali opomnik |
+| Ponavljajoča plačila (tudi naročnine) | `feature/recurring/` | Dnevni WorkManager; samodejni zapis ali potrditev, opomnik pred plačilom |
 | Statistika po kategorijah | `ui/stats/` | Mesečni pregled |
 
 ## Glasovni ukazi (fiksna gramatika)
@@ -50,7 +49,7 @@ Ker so ključi že UUID-ji, migracija ne zahteva sprememb sheme.
 ## Prilagoditve
 
 - **Bančna obvestila**: regex vzorci v `BankNotificationListenerService.PATTERNS` — prilagodi besedilu obvestil tvoje banke.
-- **Dovoljenja**: mikrofon (glas), kamera (OCR), dostop do obvestil (Nastavitve → posebni dostop).
+- **Dovoljenja**: mikrofon (glas), dostop do obvestil (Nastavitve → posebni dostop).
 
 ## Objava (Play Store)
 

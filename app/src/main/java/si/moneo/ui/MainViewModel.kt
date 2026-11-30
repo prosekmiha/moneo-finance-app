@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,23 +18,22 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import si.moneo.MoneoApp
+import si.moneo.feature.review.AppStore
 import si.moneo.data.db.entity.AccountEntity
 import si.moneo.data.db.entity.defaultAccount
 import si.moneo.data.db.entity.CategoryEntity
-import si.moneo.data.db.entity.DebtEntity
 import si.moneo.data.db.entity.FavoriteEntity
 import si.moneo.data.db.entity.GoalContributionEntity
 import si.moneo.data.db.entity.RecurrenceFrequency
 import si.moneo.data.db.entity.RecurringRuleEntity
 import si.moneo.data.db.entity.SavingsGoalEntity
-import si.moneo.data.db.entity.SubscriptionEntity
 import si.moneo.data.report.PeriodReport
 import si.moneo.ui.home.HomeSectionState
 import si.moneo.ui.home.parseHomeLayout
 import si.moneo.ui.home.serializeHomeLayout
-import si.moneo.domain.subscriptions.nextPaymentAfter
-import si.moneo.domain.subscriptions.nextAfter
-import si.moneo.domain.subscriptions.effectiveBillingDay
+import si.moneo.domain.recurring.nextPaymentAfter
+import si.moneo.domain.recurring.nextAfter
+import si.moneo.domain.recurring.effectiveBillingDay
 import si.moneo.data.db.entity.TransactionEntity
 import si.moneo.data.db.entity.TransactionSource
 import si.moneo.data.db.entity.TransactionType
@@ -59,7 +59,8 @@ data class TransactionUi(
     val attachmentPath: String? = null,
     val recurringRuleUid: String? = null,
     val subscriptionUid: String? = null,
-    val tags: List<String> = emptyList(),
+    /** Oznake iz starejših različic (surov niz) - samo da se ob urejanju ne izgubijo. */
+    val legacyTags: String = "",
     /** Čas nastanka zapisa (ohrani se ob urejanju). */
     val createdAt: Long = 0,
 ) {
@@ -113,11 +114,10 @@ data class SearchFilter(
     val minCents: Long? = null,
     val maxCents: Long? = null,
     val accountUid: String? = null,
-    val tag: String? = null,
 ) {
     /** Število nastavljenih naprednih filtrov (obdobje šteje kot en filter). */
     val advancedCount: Int get() =
-        listOf(from != null || to != null, minCents != null || maxCents != null, accountUid != null, tag != null).count { it }
+        listOf(from != null || to != null, minCents != null || maxCents != null, accountUid != null).count { it }
     val isActive: Boolean get() = query.isNotBlank() || type != null || categoryUid != null || advancedCount > 0
 }
 
@@ -170,7 +170,7 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
                 attachmentPath = tx.attachmentPath,
                 recurringRuleUid = tx.recurringRuleUid,
                 subscriptionUid = tx.subscriptionUid,
-                tags = parseTags(tx.tags),
+                legacyTags = tx.tags,
                 createdAt = tx.createdAt,
             )
         }
@@ -347,13 +347,11 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
             .filter { f.maxCents == null || it.amountCents <= f.maxCents }
             // transakcija brez računa pripada privzetemu računu
             .filter { f.accountUid == null || (it.accountUid ?: defaultAccount) == f.accountUid }
-            .filter { f.tag == null || it.tags.any { t -> t.equals(f.tag, ignoreCase = true) } }
             .filter {
                 q.isEmpty() ||
                     it.comment.lowercase().contains(q) ||
                     (it.categoryTitle?.lowercase()?.contains(q) == true) ||
                     (it.accountTitle?.lowercase()?.contains(q) == true) ||
-                    it.tags.any { t -> t.lowercase().contains(q) } ||
                     (qCents != null && it.amountCents == qCents)
             }
             .toList()
@@ -485,42 +483,15 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
             source = tx.source,
             confirmed = tx.confirmed,
             attachmentPath = tx.attachmentPath,
-            // Povezave, oznake in čas nastanka se ob urejanju ohranijo
+            // Povezave, stare oznake in čas nastanka se ob urejanju ohranijo
             createdAt = tx.createdAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
             recurringRuleUid = tx.recurringRuleUid,
             subscriptionUid = tx.subscriptionUid,
-            tags = joinTags(tx.tags),
+            tags = tx.legacyTags,
         ),
     )
 
-    /**
-     * Shrani osnutek razdeljen na več kategorij: prvi del ohrani uid osnutka (pri urejanju ga posodobi),
-     * ostali so novi vnosi z istim datumom, računom, opombo in oznakami.
-     */
-    fun saveSplit(parts: List<Pair<String?, Long>>) {
-        val base = draft.value
-        val now = System.currentTimeMillis()
-        viewModelScope.launch {
-            parts.filter { it.second > 0 }.forEachIndexed { i, (categoryUid, cents) ->
-                val first = i == 0
-                repo.saveTransaction(
-                    base.copy(
-                        uid = if (first) base.uid else java.util.UUID.randomUUID().toString(),
-                        amountCents = cents,
-                        categoryUid = categoryUid,
-                        attachmentPath = if (first) base.attachmentPath else null,
-                        recurringRuleUid = if (first) base.recurringRuleUid else null,
-                        subscriptionUid = if (first) base.subscriptionUid else null,
-                        confirmed = true,
-                        createdAt = if (first) base.createdAt else now,
-                        updatedAt = now,
-                    ),
-                )
-            }
-        }
-    }
-
-    /** Nov vnos po vzoru obstoječega (znesek, kategorija, račun, opomba, oznake) z današnjim datumom. */
+    /** Nov vnos po vzoru obstoječega (znesek, kategorija, račun, opomba) z današnjim datumom. */
     fun repeatTransaction(tx: TransactionUi) {
         transferMode.value = false
         draftIsEdit.value = false
@@ -531,15 +502,13 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
             comment = tx.comment,
             categoryUid = tx.categoryUid,
             accountUid = tx.accountUid,
-            tags = joinTags(tx.tags),
         )
     }
 
     /**
-     * Shrani vnos; vrne znesek zaokrožitve, ki je šel v cilj (0 = nič).
-     * [repeat] != null ustvari še ponavljajoče pravilo (naslednja ponovitev po izbrani frekvenci).
+     * Shrani vnos. [repeat] != null ustvari še ponavljajoče pravilo (naslednja ponovitev po izbrani frekvenci).
      */
-    fun saveDraft(repeat: RecurrenceFrequency? = null, autoAdd: Boolean = true): Long {
+    fun saveDraft(repeat: RecurrenceFrequency? = null, autoAdd: Boolean = true) {
         val base = draft.value
         val rule = if (repeat != null && !draftIsEdit.value && base.amountCents > 0) {
             val date = millisToLocalDate(base.date)
@@ -557,22 +526,20 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
             )
         } else null
         val d = if (rule != null) base.copy(recurringRuleUid = rule.uid) else base
-        if (d.amountCents <= 0) return 0
+        if (d.amountCents <= 0) return
         val isNew = !draftIsEdit.value
-        val goalUid = prefs.roundUpGoalUid?.takeIf { uid -> goals.value.any { it.goal.uid == uid } }
-        val roundUp = if (isNew && d.type == TransactionType.EXPENSE && goalUid != null) {
-            (100 - d.amountCents % 100) % 100
-        } else 0
         viewModelScope.launch {
             repo.saveTransaction(d.copy(confirmed = true, updatedAt = System.currentTimeMillis()))
             rule?.let { repo.saveRecurringRule(it) }
-            if (roundUp > 0 && goalUid != null) {
-                repo.addGoalContribution(
-                    GoalContributionEntity(goalUid = goalUid, amountCents = roundUp, date = d.date, note = str(R.string.roundup_note, d.comment.ifBlank { str(R.string.type_expense) })),
-                )
-            }
+            if (isNew) maybeAskForReview()
         }
-        return roundUp
+    }
+
+    /** Sproži se po novem ročnem vnosu, ko jih je dovolj; MainActivity pokaže okno za oceno. */
+    val reviewPrompt = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    private suspend fun maybeAskForReview() {
+        if (!prefs.reviewPrompted && repo.manualEntryCount() >= AppStore.REVIEW_MIN_ENTRIES) reviewPrompt.tryEmit(Unit)
     }
 
     // ---------- Postavitev Domov ----------
@@ -607,15 +574,6 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
     fun dismissAccountReorderHint() {
         prefs.accountReorderHintShown = true
         showAccountReorderHint.value = false
-    }
-
-    // ---------- Zaokroževanje v cilj ----------
-
-    val roundUpGoalUid = MutableStateFlow(prefs.roundUpGoalUid)
-
-    fun setRoundUpGoal(uid: String?) {
-        prefs.roundUpGoalUid = uid
-        roundUpGoalUid.value = uid
     }
 
     // ---------- Priponke ----------
@@ -662,15 +620,13 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
         repo.saveRecurringRule(rule.copy(deleted = true, updatedAt = System.currentTimeMillis()))
     }
 
-    /** Predlogi zaznanih naročnin, ki jih uporabnik ni zavrnil v tej seji. */
+    /** Predlogi zaznanih ponavljajočih plačil, ki jih uporabnik ni zavrnil v tej seji. */
     private val dismissedSuggestions = MutableStateFlow(emptySet<String>())
 
     val subscriptionSuggestions: StateFlow<List<SubscriptionSuggestion>> = combine(
-        allTransactions, activeRules, dismissedSuggestions, repo.allSubscriptions,
-    ) { txs, rules, dismissed, subs ->
-        val subTitles = subs.map { it.title.lowercase() }.toSet()
-        detectSubscriptions(txs, rules, LocalDate.now())
-            .filter { it.key !in dismissed && it.title.lowercase() !in subTitles }
+        allTransactions, activeRules, dismissedSuggestions,
+    ) { txs, rules, dismissed ->
+        detectSubscriptions(txs, rules, LocalDate.now()).filter { it.key !in dismissed }
     }.state(emptyList())
 
     fun dismissSuggestion(s: SubscriptionSuggestion) { dismissedSuggestions.value += s.key }
@@ -730,32 +686,6 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
         )
     }
 
-    // ---------- Oznake ----------
-
-    val tags: StateFlow<List<TagSummary>> = allTransactions.map { tagSummaries(it) }.state(emptyList())
-
-    fun tagDetail(tag: String): Flow<TagDetailState> = combine(allTransactions, categories) { txs, cats ->
-        val own = txs.filter { tx -> tx.tags.any { it.equals(tag, ignoreCase = true) } }
-        TagDetailState(
-            tag = tag,
-            summary = tagSummaries(own).firstOrNull { it.tag.equals(tag, ignoreCase = true) },
-            transactions = own,
-            byCategory = categorySpends(own, cats),
-        )
-    }.flowOn(Dispatchers.Default)
-
-    // ---------- Dolgovi ----------
-
-    val debts: StateFlow<List<DebtEntity>> = repo.allDebts.state(emptyList())
-
-    fun saveDebt(debt: DebtEntity) = viewModelScope.launch {
-        repo.saveDebt(debt.copy(updatedAt = System.currentTimeMillis()))
-    }
-
-    fun deleteDebt(debt: DebtEntity) = viewModelScope.launch {
-        repo.saveDebt(debt.copy(deleted = true, updatedAt = System.currentTimeMillis()))
-    }
-
     // ---------- Skupni proračun ----------
 
     val monthlyBudget = MutableStateFlow(prefs.monthlyBudgetCents)
@@ -776,38 +706,8 @@ class MainViewModel(private val repo: FinanceRepository, private val prefs: AppP
         buildYearReview(txs, cats, year, LocalDate.now())
     }.flowOn(Dispatchers.Default)
 
-    // ---------- Naročnine ----------
-
-    val subscriptions: StateFlow<List<SubscriptionEntity>> = repo.allSubscriptions.state(emptyList())
-
-    /** Naročnine, ponavljajoča plačila in roki dolgov v naslednjih 7 dneh (za Domov). */
-    val upcoming: StateFlow<List<UpcomingPayment>> = combine(subscriptions, activeRules, debts) { subs, rules, d ->
-        upcomingPayments(subs, rules, d, LocalDate.now())
-    }.state(emptyList())
-
-    /** Shrani naročnino (brez kategorije -> "Naročnine") in takoj zapiše plačila, ki so že zapadla. */
-    fun saveSubscription(sub: SubscriptionEntity) = viewModelScope.launch {
-        val withCategory = if (sub.categoryUid == null) sub.copy(categoryUid = repo.subscriptionCategoryUid()) else sub
-        repo.saveSubscription(withCategory.copy(updatedAt = System.currentTimeMillis()))
-        repo.chargeDueSubscriptions()
-    }
-
-    /**
-     * Ustavi ali nadaljuje naročnino. Ob nadaljevanju se plačila iz časa premora ne zapišejo -
-     * naslednje plačilo se premakne na prvi termin od danes naprej.
-     */
-    fun setSubscriptionActive(sub: SubscriptionEntity, active: Boolean) = viewModelScope.launch {
-        var next = millisToLocalDate(sub.nextPaymentDate)
-        val today = LocalDate.now()
-        if (active) while (next.isBefore(today)) next = sub.nextPaymentAfter(next)
-        repo.saveSubscription(sub.copy(active = active, nextPaymentDate = repo.dateToMillis(next), updatedAt = System.currentTimeMillis()))
-        if (active) repo.chargeDueSubscriptions()
-    }
-
-    /** Izbriše naročnino; že zapisani odhodki ostanejo. */
-    fun deleteSubscription(sub: SubscriptionEntity) = viewModelScope.launch {
-        repo.saveSubscription(sub.copy(deleted = true, updatedAt = System.currentTimeMillis()))
-    }
+    /** Ponavljajoča plačila v naslednjih 7 dneh (za Domov). */
+    val upcoming: StateFlow<List<UpcomingPayment>> = activeRules.map { upcomingPayments(it, LocalDate.now()) }.state(emptyList())
 
     companion object {
         const val BUCKETS = 6
